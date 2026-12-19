@@ -1,0 +1,74 @@
+/**
+ * Shared DTOs between server and client.
+ *
+ * RULE: this module must stay TYPES-ONLY. Client code imports it with
+ * `import type { ... }` so nothing is emitted at runtime and no runtime
+ * import crosses the server/client bundle boundary. No runtime values here.
+ */
+
+export type DocKind = 'note' | 'checklist';
+
+export interface Doc {
+  id: string;
+  kind: DocKind;
+  title: string;
+  /** Free text for notes; unused for checklists. */
+  content: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface Item {
+  id: string;
+  docId: string;
+  text: string;
+  done: boolean;
+  position: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** Row shape for the doc list view (aggregates computed server-side). */
+export interface DocSummary {
+  id: string;
+  kind: DocKind;
+  title: string;
+  updatedAt: number;
+  itemCount: number;
+  doneCount: number;
+}
+
+// --- request bodies ---
+
+export interface CreateDocBody {
+  kind: DocKind;
+  title?: string;
+  content?: string;
+}
+
+export interface UpdateDocBody {
+  title?: string;
+  content?: string;
+}
+
+export interface CreateItemBody {
+  text: string;
+}
+
+export interface UpdateItemBody {
+  text?: string;
+  done?: boolean;
+}
+
+// --- SSE event envelope (batch 3) ---
+// Events carry ids only; clients refetch the affected doc (see PLAN.md §7).
+
+export type ServerEvent =
+  | { type: 'doc.upsert'; docId: string }
+  | { type: 'doc.delete'; docId: string }
+  | { type: 'item.upsert'; docId: string; itemId: string }
+  | { type: 'item.delete'; docId: string; itemId: string };
+
+export interface ApiError {
+  error: string;
+}

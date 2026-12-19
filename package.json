@@ -1,0 +1,26 @@
+{
+  "name": "notesy",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Self-hosted notes + checklists with real-time sync. PWA-installable on Android, dark UI, SQLite storage.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "test": "node --test dist/test/",
+    "check": "npm run typecheck && npm run build && npm run test",
+    "dev": "node scripts/dev.mjs",
+    "start": "node --env-file-if-exists=.env dist/src/server/main.js"
+  },
+  "dependencies": {
+    "hono": "^4.7.0",
+    "@hono/node-server": "^1.14.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.0"
+  }
+}

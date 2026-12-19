@@ -9,6 +9,8 @@ Awaiting user approval to start B2 (gate G0).
 
 1. `PLAN.md` — architecture, API contract, batch plan, decision status (§13).
 2. This file — status, conventions, environment quirks.
+3. `prompts/` — ready-to-paste handoff prompts per batch (e.g.
+   `prompts/b2-coder.md` for the next coder session).
 
 ## Run it
 
@@ -52,8 +54,9 @@ npm run dev       # dev loop (tsc watch + server watch) → http://localhost:371
 
 ## Environment quirks (this sandbox)
 
-- Git: global config at `/home/agent/.gitconfig` is unreadable → run git with
-  `GIT_CONFIG_GLOBAL=/dev/null` if you hit config errors. Repo-local
+- Git: the sandbox's global git config is unreadable → run git with
+  `GIT_CONFIG_GLOBAL=/dev/null` (and `-c safe.directory='*'`) if you hit
+  config/ownership errors. Repo-local
   `safe.directory=*` and user.name/email are already set.
 - Node 26 + npm available; `node:sqlite` works without flags.
 

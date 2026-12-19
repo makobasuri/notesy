@@ -12,13 +12,17 @@ and executor instructions.
 
 ```sh
 npm install
-cp .env.example .env   # set NOTESY_PASSWORD
-npm run dev            # watch mode: compiles on change, serves on :3717
-# or:
-npm run build && npm start
+npm run build
+npm run add-user -- alice   # creates the first account (prompts for password)
+npm start                   # or: npm run dev (watch mode) → http://localhost:3717
 ```
 
-Open http://localhost:3717 (or http://\<host\>:3717 on your LAN).
+Open http://localhost:3717 and log in. For phone access with a real cert
+(PWA install), see the Tailscale section once batch 6 lands:
+`tailscale serve 3717` → `https://<host>.<tailnet>.ts.net`.
+
+> `add-user` and login land with batch 2 — until then the scaffold runs
+> without auth (see PLAN.md §10).
 
 ## Scripts
 

@@ -1,11 +1,13 @@
 # Notesy — HANDOFF
 
-**Current state:** Batch 1 (scaffold + worked slice) complete. Awaiting user
-review of PLAN.md before B2 starts (gate G0).
+**Current state:** Batch 1 (scaffold + worked slice) complete; style pass
+applied. PLAN.md updated after G0 review (2026-12-19): per-user accounts +
+private notes, progressive login lockout, Tailscale hosting, unit-tests-only.
+Awaiting user approval to start B2 (gate G0).
 
 ## Read first
 
-1. `PLAN.md` — architecture, API contract, batch plan, PROVISIONAL decisions.
+1. `PLAN.md` — architecture, API contract, batch plan, decision status (§13).
 2. This file — status, conventions, environment quirks.
 
 ## Run it
@@ -32,12 +34,16 @@ npm run dev       # dev loop (tsc watch + server watch) → http://localhost:371
 
 ## Not built yet (see PLAN.md §10 for details)
 
-- B2 auth/sessions/CSP · B3 SSE realtime · B4 client completion ·
-  B5 PWA install + offline outbox + icons · B6 hardening/docs/tag.
+- B2 accounts/sessions/private notes + lockout + login UI · B3 SSE realtime
+  (per-subscriber filtering) · B4 client completion · B5 PWA install +
+  offline outbox + icons · B6 hardening/docs/tag.
 
 ## Conventions (hard rules)
 
 - TS strict, ESM NodeNext; relative imports carry `.js` extensions.
+- **Functional style** (workspace agent convention): arrow-const functions,
+  descriptive names, `map`/`filter`/declarative builders over imperative
+  mutation — where it reads clearer. The scaffold code is the reference.
 - `src/shared/types.ts` is **types-only**; client uses `import type`.
 - Render user data with `textContent` only — never `innerHTML`.
 - Runtime deps stay `hono` + `@hono/node-server` unless PLAN.md says otherwise.

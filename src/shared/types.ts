@@ -40,15 +40,28 @@ export interface DocSummary {
 
 // --- request bodies ---
 
+export interface User {
+  id: string;
+  username: string;
+}
+
+export interface LoginBody {
+  username: string;
+  password: string;
+}
+
 export interface CreateDocBody {
   kind: DocKind;
   title?: string;
   content?: string;
+  /** 1 = only the owner sees/edits this doc. Owner-only to toggle (B2). */
+  private?: boolean;
 }
 
 export interface UpdateDocBody {
   title?: string;
   content?: string;
+  private?: boolean;
 }
 
 export interface CreateItemBody {

@@ -59,6 +59,9 @@ html, body {
   gap: 12px;
 }
 
+.view { display: flex; flex-direction: column; gap: 12px; }
+.view-col { display: flex; flex-direction: column; gap: 12px; }
+
 /* buttons */
 .btn {
   font: inherit;

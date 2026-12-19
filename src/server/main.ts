@@ -8,27 +8,32 @@ import { serve } from '@hono/node-server';
 import { buildApp } from './app.js';
 import { openDb } from './db.js';
 
-const port = Number(process.env.NOTESY_PORT ?? 3717);
-const dbPath = process.env.NOTESY_DB ?? 'data/notesy.db';
+const PORT = Number(process.env.NOTESY_PORT ?? 3717);
+const DB_PATH = process.env.NOTESY_DB ?? 'data/notesy.db';
 
-if (dbPath !== ':memory:') {
-  mkdirSync(dirname(dbPath), { recursive: true });
-}
+const startServer = (): void => {
+  if (DB_PATH !== ':memory:') {
+    mkdirSync(dirname(DB_PATH), { recursive: true });
+  }
 
-const db = openDb(dbPath);
-const app = buildApp({
-  db,
-  publicDir: 'public',
-  clientDir: 'dist/src/client',
-});
+  const db = openDb(DB_PATH);
+  const app = buildApp({
+    db,
+    publicDir: 'public',
+    clientDir: 'dist/src/client',
+  });
 
-serve({ fetch: app.fetch, port }, (info) => {
-  console.log(`notesy listening on http://localhost:${info.port}`);
-});
+  serve({ fetch: app.fetch, port: PORT }, (info) => {
+    console.log(`notesy listening on http://localhost:${info.port}`);
+  });
 
-for (const sig of ['SIGINT', 'SIGTERM'] as const) {
-  process.on(sig, () => {
+  const shutdown = (): void => {
     db.close();
     process.exit(0);
-  });
-}
+  };
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    process.on(signal, shutdown);
+  }
+};
+
+startServer();

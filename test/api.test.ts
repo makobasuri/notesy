@@ -18,9 +18,8 @@ before(() => {
 
 after(() => db.close());
 
-async function body(res: Response): Promise<unknown> {
-  return res.status === 204 ? null : await res.json();
-}
+const body = async (res: Response): Promise<unknown> =>
+  res.status === 204 ? null : await res.json();
 
 test('health endpoint responds', async () => {
   const res = await app.request('/api/health');

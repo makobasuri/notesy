@@ -40,6 +40,15 @@ const element = <K extends keyof HTMLElementTagNameMap>(
   return el;
 };
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/** Namespaced SVG builder — for static icon markup only, never user data. */
+const svgEl = (tag: string, attrs: Record<string, string>): SVGElement => {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [name, value] of Object.entries(attrs)) el.setAttribute(name, value);
+  return el;
+};
+
 const debounce = <Args extends unknown[]>(
   fn: (...args: Args) => void,
   waitMs: number,
@@ -170,8 +179,12 @@ const docView = async (id: string): Promise<HTMLElement> => {
     'div',
     { class: 'view' },
     element('a', { class: 'btn btn-ghost', href: '#/' }, '← All documents'),
-    titleInput,
-    ...(toggle ? [toggle] : []),
+    element(
+      'div',
+      { class: 'title-row' },
+      titleInput,
+      ...(toggle ? [toggle] : []),
+    ),
     doc.kind === 'note' ? noteEditor(doc) : await checklistView(doc),
   );
 };
@@ -277,6 +290,29 @@ const itemRow = (docId: string, item: Item): HTMLElement => {
 
 // --- session (B2) ---------------------------------------------------------
 
+/** Simple person icon, shown left of the username. */
+const profileIcon = (): SVGElement => {
+  const svg = svgEl('svg', {
+    class: 'user-icon',
+    viewBox: '0 0 24 24',
+    width: '18',
+    height: '18',
+    'aria-hidden': 'true',
+    focusable: 'false',
+  });
+  svg.append(
+    svgEl('circle', {
+      cx: '12', cy: '7.5', r: '3.5',
+      fill: 'none', stroke: 'currentColor', 'stroke-width': '2',
+    }),
+    svgEl('path', {
+      d: 'M5 20c0-3.5 3-5.5 7-5.5c4 0 7 2 7 5.5',
+      fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round',
+    }),
+  );
+  return svg;
+};
+
 const renderUserArea = (): void => {
   userArea.replaceChildren();
   if (!currentUser) return;
@@ -297,7 +333,7 @@ const renderUserArea = (): void => {
       .catch((err) => reportError('Log out', err));
   });
   userArea.append(
-    element('span', { class: 'user-name' }, currentUser.username),
+    element('span', { class: 'user-name' }, profileIcon(), currentUser.username),
     logoutButton,
   );
 };

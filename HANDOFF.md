@@ -4,9 +4,11 @@
 manually tested by the user (2026-12-20): users + scrypt, HMAC session
 cookies, login/logout/me, progressive lockout, private-doc visibility (404
 for non-owners), CSP/nosniff headers, `add-user` CLI, login UI + topbar user
-+ private toggle + 🔒 badge. 20 tests green.
-**Next:** the queued UI design notes (PLAN §6.1, from the user's B2 review),
-then B3 (realtime SSE); gate G1 review after B3.
++ private toggle + 🔒 badge. 20 tests green. The four queued UI design
+notes (PLAN §6.1: Molang smiley logo, profile icon + logout spacing, private
+toggle on the title line, flat checklist rows) are implemented — awaiting
+the user's visual check.
+**Next:** B3 (realtime SSE); gate G1 review after B3.
 
 ## Read first
 

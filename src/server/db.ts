@@ -41,6 +41,7 @@ interface DocListRow {
   kind: string;
   title: string;
   updated_at: number;
+  owner_name: string;
   item_count: number;
   done_count: number;
   private: number;
@@ -187,10 +188,11 @@ export const updateUserPassword = (
  * owns (PLAN §5.3 — enforced here so no route can forget it).
  */
 const LIST_DOCS_SQL = `
-  SELECT d.id, d.kind, d.title, d.updated_at, d.private,
+  SELECT d.id, d.kind, d.title, d.updated_at, d.private, u.username AS owner_name,
          (SELECT COUNT(*) FROM items i WHERE i.doc_id = d.id) AS item_count,
          (SELECT COUNT(*) FROM items i WHERE i.doc_id = d.id AND i.done = 1) AS done_count
   FROM docs d
+  JOIN users u ON u.id = d.owner_id
   WHERE d.private = 0 OR d.owner_id = ?
   ORDER BY d.updated_at DESC
 `;
@@ -201,6 +203,7 @@ export const listDocs = (db: Db, viewerId: string): DocSummary[] =>
       id: row.id,
       kind: toKind(row.kind),
       title: row.title,
+      ownerName: row.owner_name,
       updatedAt: Number(row.updated_at),
       itemCount: Number(row.item_count),
       doneCount: Number(row.done_count),

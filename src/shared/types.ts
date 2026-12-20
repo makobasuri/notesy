@@ -37,6 +37,8 @@ export interface DocSummary {
   id: string;
   kind: DocKind;
   title: string;
+  /** Creator's username — shown as the "by …" badge on doc cards (B4). */
+  ownerName: string;
   updatedAt: number;
   itemCount: number;
   doneCount: number;

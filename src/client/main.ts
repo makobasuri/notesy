@@ -1,16 +1,16 @@
 /**
- * Notesy client — worked example slice.
- *
- * Patterns to copy: hash routing, typed api calls, declarative element
- * builders, debounced autosave. User data renders via textContent only —
- * NEVER innerHTML. Batch 3 adds SSE live updates; batch 4 completes the UI.
+ * Notesy client (PLAN §6/§7). Batch 4 completes the UI: optimistic item adds
+ * with reconciliation, toasts, autosave indicator, checklist UX (progress
+ * row, clear-done, sticky add row, 44 px tap targets), safe-area insets, and
+ * resync re-renders that preserve focus/selection. User data renders via
+ * textContent only — NEVER innerHTML.
  */
 import { api } from './api.js';
 import { connectEvents, type EventStream } from './sse.js';
 import type { Doc, Item, DocSummary, User } from '../shared/types.js';
 
 const appRoot = document.querySelector<HTMLElement>('#app')!;
-const statusEl = document.querySelector<HTMLElement>('#status')!;
+const toastsEl = document.querySelector<HTMLElement>('#toasts')!;
 const userArea = document.querySelector<HTMLElement>('#user-area')!;
 const connEl = document.querySelector<HTMLElement>('#conn')!;
 
@@ -19,6 +19,13 @@ let currentUser: User | null = null;
 
 /** Live event stream (B3); only connected while signed in. */
 let eventStream: EventStream | null = null;
+
+/**
+ * In-flight optimistic item adds (B4): docId -> (tempId -> text). Module-level
+ * so a resync rebuild of the view still shows them until the server echo
+ * confirms them (PLAN §7 reconciliation).
+ */
+const pendingAdds = new Map<string, Map<string, string>>();
 
 // --- small utilities -----------------------------------------------------
 
@@ -65,29 +72,94 @@ const debounce = <Args extends unknown[]>(
   };
 };
 
-const setStatus = (message: string): void => {
-  statusEl.textContent = message;
-  if (!message) return;
-  window.setTimeout(() => {
-    if (statusEl.textContent === message) statusEl.textContent = '';
-  }, 2500);
+/** Transient message (B4): toasts replace the old topbar status line. */
+const toast = (message: string, tone: 'error' | 'info' = 'info'): void => {
+  while (toastsEl.children.length >= 3) toastsEl.firstElementChild?.remove();
+  const el = element('div', { class: `toast toast-${tone}` }, message);
+  el.addEventListener('click', () => el.remove());
+  toastsEl.append(el);
+  window.setTimeout(() => el.remove(), 4000);
 };
 
 const reportError = (action: string, err: unknown): void =>
-  setStatus(`${action} failed: ${(err as Error).message}`);
+  toast(`${action} failed: ${(err as Error).message}`, 'error');
+
+// --- resync focus preservation (B4) -----------------------------------------
+
+interface FieldSnapshot {
+  className: string;
+  value: string;
+  start: number | null;
+  end: number | null;
+}
+
+const isTextField = (el: Element): el is HTMLInputElement | HTMLTextAreaElement =>
+  el instanceof HTMLTextAreaElement ||
+  (el instanceof HTMLInputElement &&
+    ['text', 'password', 'search', 'email', 'url', 'tel'].includes(el.type));
+
+/** SSE resyncs rebuild the view; snapshot the focused field so typing survives. */
+const captureFocus = (): FieldSnapshot | null => {
+  const active = document.activeElement;
+  if (!active || !isTextField(active) || !appRoot.contains(active)) return null;
+  const { className } = active;
+  if (!className || className.includes(' ')) return null;
+  return { className, value: active.value, start: active.selectionStart, end: active.selectionEnd };
+};
+
+const restoreFocus = (snapshot: FieldSnapshot | null): void => {
+  if (!snapshot) return;
+  const el = appRoot.querySelector<HTMLElement>(`.${snapshot.className}`);
+  if (!el || !isTextField(el)) return;
+  el.value = snapshot.value;
+  el.focus({ preventScroll: true });
+  if (snapshot.start !== null) {
+    el.setSelectionRange(
+      snapshot.start,
+      Math.min(snapshot.end ?? snapshot.start, el.value.length),
+    );
+  }
+};
+
+/** Autosave indicator (B4): queried live so view rebuilds don't strand it. */
+const setSaveIndicator = (state: 'saving' | 'saved'): void => {
+  const el = appRoot.querySelector<HTMLElement>('.save-indicator');
+  if (!el) return;
+  el.textContent = state === 'saving' ? 'Saving…' : 'Saved ✓';
+  el.dataset.state = state;
+  if (state === 'saved') {
+    window.setTimeout(() => {
+      if (el.textContent === 'Saved ✓') {
+        el.textContent = '';
+        el.dataset.state = '';
+      }
+    }, 1600);
+  }
+};
+
+/** Shared autosave path for title/content (PLAN §6): indicator + error toast. */
+const saveDocField = (docId: string, field: 'title' | 'content', value: string): void => {
+  setSaveIndicator('saving');
+  void api
+    .updateDoc(docId, { [field]: value })
+    .then(() => setSaveIndicator('saved'))
+    .catch((err) => reportError('Save', err));
+};
 
 // --- rendering -----------------------------------------------------------
 
 const render = async (): Promise<void> => {
   if (!currentUser) return renderLogin();
   const route = parseRoute();
-  appRoot.replaceChildren();
   try {
     const view =
       route.name === 'list' ? await listView() : await docView(route.id);
+    const focus = captureFocus(); // after the fetch — the snapshot is fresh
+    appRoot.replaceChildren();
     appRoot.append(view);
+    restoreFocus(focus);
   } catch (err) {
-    appRoot.append(
+    appRoot.replaceChildren(
       element('p', { class: 'error' }, `Could not load: ${(err as Error).message}`),
     );
   }
@@ -142,6 +214,7 @@ const docCard = (doc: DocSummary): HTMLElement => {
       ...(doc.private
         ? [element('span', { class: 'badge badge-private', title: 'Private — only the owner sees this' }, '🔒')]
         : []),
+      element('span', { class: 'card-author' }, `by ${doc.ownerName}`),
       element('span', {}, meta),
     ),
     element('button', { class: 'btn btn-ghost btn-delete', title: 'Delete' }, '✕'),
@@ -164,12 +237,7 @@ const docCard = (doc: DocSummary): HTMLElement => {
 const docView = async (id: string): Promise<HTMLElement> => {
   const doc = await api.getDoc(id);
   const saveField = (field: 'title' | 'content') =>
-    debounce((value: string): void => {
-      void api
-        .updateDoc(doc.id, { [field]: value })
-        .then(() => setStatus('Saved'))
-        .catch((err) => reportError('Save', err));
-    }, 500);
+    debounce((value: string): void => saveDocField(doc.id, field, value), 500);
 
   const titleInput = element('input', {
     class: 'title-input',
@@ -188,6 +256,7 @@ const docView = async (id: string): Promise<HTMLElement> => {
       'div',
       { class: 'title-row' },
       titleInput,
+      element('span', { class: 'save-indicator', 'aria-hidden': 'true' }),
       ...(toggle ? [toggle] : []),
     ),
     doc.kind === 'note' ? noteEditor(doc) : await checklistView(doc),
@@ -200,9 +269,9 @@ const privateToggle = (doc: Doc): HTMLElement | null => {
   const checkbox = element('input', { type: 'checkbox' });
   checkbox.checked = doc.private;
   checkbox.addEventListener('change', () => {
+    // The checkbox state itself is the feedback; errors revert it.
     void api
       .updateDoc(doc.id, { private: checkbox.checked })
-      .then(() => setStatus('Saved'))
       .catch((err) => {
         checkbox.checked = !checkbox.checked;
         reportError('Update', err);
@@ -223,19 +292,91 @@ const noteEditor = (doc: Doc): HTMLElement => {
     'aria-label': 'Note content',
   });
   textarea.value = doc.content;
-  const save = debounce((value: string): void => {
-    void api
-      .updateDoc(doc.id, { content: value })
-      .then(() => setStatus('Saved'))
-      .catch((err) => reportError('Save', err));
-  }, 500);
+  const save = debounce((value: string): void => saveDocField(doc.id, 'content', value), 500);
   textarea.addEventListener('input', () => save(textarea.value));
   return textarea;
 };
 
+/** Progress row + "clear done" action (PLAN §6 checklist UX). */
+const checklistHeader = (
+  doneCount: number,
+  total: number,
+  onClearDone: () => void,
+): HTMLElement => {
+  const header = element(
+    'div',
+    { class: 'checklist-progress' },
+    element('span', { class: 'progress-text' }, `${doneCount}/${total} done`),
+    element(
+      'div',
+      {
+        class: 'progress-track',
+        role: 'progressbar',
+        'aria-valuemin': '0',
+        'aria-valuemax': String(total),
+        'aria-valuenow': String(doneCount),
+      },
+      element('div', {
+        class: 'progress-fill',
+        style: `width: ${Math.round((doneCount / total) * 100)}%`,
+      }),
+    ),
+  );
+  if (doneCount > 0) {
+    const button = element(
+      'button',
+      { class: 'btn btn-ghost btn-clear-done' },
+      `Clear done (${doneCount})`,
+    );
+    button.addEventListener('click', onClearDone);
+    header.append(button);
+  }
+  return header;
+};
+
+/** Temp row for an in-flight optimistic add; the refetch replaces it with the real row. */
+const optimisticRow = (text: string): HTMLElement =>
+  element(
+    'li',
+    { class: 'item item-pending' },
+    element('span', { class: 'item-check', 'aria-hidden': 'true' }),
+    element('span', { class: 'item-text' }, text),
+    element('span', { class: 'item-spacer', 'aria-hidden': 'true' }),
+  );
+
 const checklistView = async (doc: Doc): Promise<HTMLElement> => {
   const items = await api.listItems(doc.id);
-  const list = element('ul', { class: 'item-list' }, ...items.map((item) => itemRow(doc.id, item)));
+  const listZone = element('div', { class: 'checklist-zone' });
+
+  const clearDone = (): void => {
+    const done = items.filter((item) => item.done);
+    if (done.length === 0) return;
+    if (!confirm(`Clear ${done.length} done item${done.length === 1 ? '' : 's'}?`)) return;
+    void Promise.allSettled(done.map((item) => api.deleteItem(item.id))).then((results) => {
+      const failures = results.flatMap((result) =>
+        result.status === 'rejected' ? [result.reason] : [],
+      );
+      if (failures.length > 0) reportError('Clear done', failures[0]);
+      resync();
+    });
+  };
+
+  /** Server items first, then any in-flight optimistic adds (PLAN §7). */
+  const renderItems = (): void => {
+    const pending = pendingAdds.get(doc.id);
+    const doneCount = items.filter((item) => item.done).length;
+    const total = items.length + (pending?.size ?? 0);
+    const rows: Node[] = [
+      ...items.map((item) => itemRow(item)),
+      ...(pending ? [...pending.values()].map((text) => optimisticRow(text)) : []),
+    ];
+    listZone.replaceChildren(
+      ...(total > 0 ? [checklistHeader(doneCount, total, clearDone)] : []),
+      ...(rows.length > 0
+        ? [element('ul', { class: 'item-list' }, ...rows)]
+        : [element('p', { class: 'empty' }, 'No items yet — add the first one below.')]),
+    );
+  };
 
   const input = element('input', {
     class: 'add-input',
@@ -247,23 +388,40 @@ const checklistView = async (doc: Doc): Promise<HTMLElement> => {
     'form',
     { class: 'add-form' },
     input,
-    element('button', { class: 'btn btn-accent', type: 'submit' }, 'Add'),
+    element('button', { class: 'btn btn-accent btn-add', type: 'submit' }, 'Add'),
   );
   form.addEventListener('submit', (ev) => {
     ev.preventDefault();
     const text = input.value.trim();
     if (!text) return;
     input.value = '';
+    // Optimistic add: the temp row shows instantly. pendingAdds is module-level,
+    // so a resync rebuild still shows it until the server echo confirms it.
+    const tempId = `pending-${crypto.randomUUID()}`;
+    const docPending = pendingAdds.get(doc.id) ?? new Map<string, string>();
+    pendingAdds.set(doc.id, docPending);
+    docPending.set(tempId, text);
+    renderItems();
     void api
       .createItem(doc.id, text)
-      .then((created) => list.append(itemRow(doc.id, created)))
-      .catch((err) => reportError('Add', err));
+      .then(() => {
+        docPending.delete(tempId);
+        if (docPending.size === 0) pendingAdds.delete(doc.id);
+        resync(); // refetch: the committed item replaces the temp row
+      })
+      .catch((err) => {
+        docPending.delete(tempId);
+        if (docPending.size === 0) pendingAdds.delete(doc.id);
+        renderItems(); // revert: the temp row disappears
+        reportError('Add', err);
+      });
   });
 
-  return element('div', { class: 'view-col' }, list, form);
+  renderItems();
+  return element('div', { class: 'view-col checklist-view' }, listZone, form);
 };
 
-const itemRow = (docId: string, item: Item): HTMLElement => {
+const itemRow = (item: Item): HTMLElement => {
   const checkbox = element('input', { type: 'checkbox' });
   checkbox.checked = item.done;
   const label = element(
@@ -271,24 +429,31 @@ const itemRow = (docId: string, item: Item): HTMLElement => {
     { class: item.done ? 'item-text done' : 'item-text' },
     item.text,
   );
+  // The label wraps the checkbox so the whole 44 px zone is the tap target.
   const row = element(
     'li',
-    { class: 'item', 'data-id': docId },
-    checkbox,
+    { class: 'item', 'data-id': item.id },
+    element('label', { class: 'item-check', title: 'Toggle done' }, checkbox),
     label,
     element('button', { class: 'btn btn-ghost btn-delete', title: 'Delete item' }, '✕'),
   );
   checkbox.addEventListener('change', () => {
+    const done = checkbox.checked;
+    label.classList.toggle('done', done); // optimistic; reverted on error
     void api
-      .updateItem(item.id, { done: checkbox.checked })
-      .then(() => label.classList.toggle('done', checkbox.checked))
+      .updateItem(item.id, { done })
+      .then(() => resync())
       .catch((err) => {
-        checkbox.checked = !checkbox.checked;
+        checkbox.checked = !done;
+        label.classList.toggle('done', !done);
         reportError('Update', err);
       });
   });
   row.querySelector('.btn-delete')?.addEventListener('click', () => {
-    void api.deleteItem(item.id).then(() => row.remove()).catch((err) => reportError('Delete', err));
+    void api
+      .deleteItem(item.id)
+      .then(() => resync())
+      .catch((err) => reportError('Delete', err));
   });
   return row;
 };
@@ -366,6 +531,7 @@ const renderUserArea = (): void => {
         currentUser = null;
         eventStream?.close();
         eventStream = null;
+        pendingAdds.clear();
         renderConn('off');
         renderUserArea();
         location.hash = '#/';

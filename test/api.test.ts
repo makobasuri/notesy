@@ -77,9 +77,15 @@ test('creates a checklist and lists it with counts', async () => {
 
   const list = await app.request('/api/docs', { headers: { cookie: sessionCookie } });
   assert.equal(list.status, 200);
-  const docs = (await body(list)) as Array<{ id: string; itemCount: number; doneCount: number }>;
+  const docs = (await body(list)) as Array<{
+    id: string;
+    ownerName: string;
+    itemCount: number;
+    doneCount: number;
+  }>;
   const entry = docs.find((d) => d.id === doc.id);
   assert.ok(entry);
+  assert.equal(entry.ownerName, USERNAME);
   assert.equal(entry.itemCount, 1);
   assert.equal(entry.doneCount, 0);
 });

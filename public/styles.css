@@ -29,7 +29,7 @@ html, body {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 14px 16px 6px;
+  padding: calc(14px + env(safe-area-inset-top)) 16px 6px;
   max-width: 760px;
   margin: 0 auto;
 }
@@ -59,10 +59,46 @@ html, body {
   transform: scale(1.4);
 }
 
-.status {
-  color: var(--accent-2);
-  font-size: 0.85rem;
+/* toasts (B4) — replace the old topbar status line; top-centre so they never
+   cover the sticky add-row or thumb targets; tap a toast to dismiss it */
+.toasts {
+  position: fixed;
+  top: calc(10px + env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: max-content;
+  max-width: min(92vw, 420px);
 }
+.toast {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 14px;
+  font-size: 0.9rem;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.4);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  animation: toast-in 150ms ease-out;
+}
+.toast-error { border-color: var(--danger); color: var(--danger); }
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(-8px); }
+}
+
+/* autosave indicator (B4) — on the title row; reserves space to avoid layout shifts */
+.save-indicator {
+  color: var(--muted);
+  font-size: 0.78rem;
+  min-width: 4.6em;
+  text-align: right;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.save-indicator[data-state="saved"] { color: var(--accent-2); }
 
 /* connection indicator (B3) */
 .conn { color: var(--muted); font-size: 0.8rem; white-space: nowrap; }
@@ -114,7 +150,7 @@ html, body {
 .app {
   max-width: 760px;
   margin: 0 auto;
-  padding: 10px 16px 40px;
+  padding: 10px 16px calc(40px + env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -158,6 +194,7 @@ html, body {
 .card:hover, .card:focus-visible { border-color: var(--accent); outline: none; }
 .card-title { font-weight: 600; margin-bottom: 4px; overflow-wrap: anywhere; }
 .card-meta { display: flex; gap: 10px; align-items: center; color: var(--muted); font-size: 0.85rem; }
+.card-author { overflow-wrap: anywhere; }
 .card .btn-delete { position: absolute; top: 8px; right: 8px; }
 
 .badge {
@@ -202,16 +239,40 @@ html, body {
 }
 .note-editor:focus { outline: none; border-color: var(--accent); }
 
-/* checklist */
-.item-list { list-style: none; margin: 0 0 10px 0; padding: 0; display: flex; flex-direction: column; }
+/* checklist (B4) — progress row, ≥44 px tap targets, sticky add-row at the bottom */
+.checklist-zone { display: flex; flex-direction: column; gap: 10px; }
+
+.checklist-progress { display: flex; align-items: center; gap: 10px; }
+.progress-text { color: var(--muted); font-size: 0.85rem; white-space: nowrap; }
+.progress-track {
+  flex: 1;
+  height: 6px;
+  background: var(--panel-2);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.progress-fill { height: 100%; background: var(--accent-2); border-radius: 999px; }
+.btn-clear-done { font-size: 0.8rem; padding: 6px 10px; white-space: nowrap; }
+
+.item-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 
 .item {
   display: flex;
   align-items: center;
-  margin-bottom: 6px;
   gap: 12px;
-  padding: 10px 4px 4px;
+  min-height: 48px; /* one-handed use: rows and tap zones stay ≥ 44 px (PLAN §6) */
+  padding: 0 4px;
   border-bottom: 1px solid var(--border);
+}
+/* label wraps the checkbox: the whole 44 px zone is the tap target */
+.item-check {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  cursor: pointer;
 }
 .item input[type="checkbox"] {
   width: 20px;
@@ -219,12 +280,24 @@ html, body {
   accent-color: var(--accent-2);
   flex-shrink: 0;
 }
+.item .btn-delete { min-width: 44px; min-height: 44px; padding: 0; justify-content: center; }
+.item-spacer { width: 44px; flex-shrink: 0; }
 .item-text { flex: 1; overflow-wrap: anywhere; }
 .item-text.done { text-decoration: line-through; color: var(--muted); }
+.item-pending .item-text { color: var(--muted); }
 
-.add-form { display: flex; gap: 8px; }
+.add-form {
+  display: flex;
+  gap: 8px;
+  position: sticky; /* stays under the thumb while the list scrolls (PLAN §6) */
+  bottom: 0;
+  z-index: 2;
+  background: var(--bg);
+  padding: 8px 0 calc(8px + env(safe-area-inset-bottom));
+}
 .add-input {
   flex: 1;
+  min-height: 44px;
   font: inherit;
   color: var(--text);
   background: var(--panel);
@@ -233,7 +306,10 @@ html, body {
   padding: 10px 12px;
 }
 .add-input:focus { outline: none; border-color: var(--accent); }
+.btn-add { min-height: 44px; }
 
 @media (max-width: 480px) {
   .toolbar { position: sticky; }
+  .title-row { flex-wrap: wrap; }
+  .save-indicator { min-width: 0; }
 }

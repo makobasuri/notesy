@@ -12,6 +12,7 @@
  */
 import { Hono } from 'hono';
 import type { Context } from 'hono';
+import { streamSSE } from 'hono/streaming';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -29,6 +30,7 @@ import {
   verifySessionCookie,
 } from './auth.js';
 import type { LoginLockout, SessionUser } from './auth.js';
+import { createEventHub, type EventHub } from './events.js';
 import type {
   CreateDocBody,
   UpdateDocBody,
@@ -45,6 +47,10 @@ export interface AppDeps {
   secureCookies?: boolean;
   /** Injectable for deterministic lockout tests; defaults to a fresh instance. */
   lockout?: LoginLockout;
+  /** SSE pub/sub hub; defaults to a fresh instance (single-process app). */
+  hub?: EventHub;
+  /** SSE heartbeat interval (ms). PLAN §4: 25 s; injectable for tests. */
+  sseHeartbeatMs?: number;
   /** Directory with index.html, styles.css, manifest, icons (default: none). */
   publicDir?: string;
   /** Directory with compiled client JS (mounted at /assets). */
@@ -79,6 +85,8 @@ const trimmedText = (value: unknown): string =>
 export function buildApp(deps: AppDeps): Hono<AppEnv> {
   const { db, secret } = deps;
   const lockout = deps.lockout ?? createLoginLockout();
+  const hub = deps.hub ?? createEventHub();
+  const heartbeatMs = deps.sseHeartbeatMs ?? 25_000;
   const app = new Hono<AppEnv>();
 
   const sessionCookieOptions = deps.secureCookies
@@ -96,13 +104,15 @@ export function buildApp(deps: AppDeps): Hono<AppEnv> {
         maxAge: SESSION_MAX_AGE_S,
       };
 
-  /** Resolve the session user for an item id (404 when missing or hidden). */
-  const accessibleDocOfItem = (
+  /** Resolve an item's parent doc id (null when missing or hidden). */
+  const accessibleDocIdOfItem = (
     c: Context<AppEnv>,
     itemId: string,
-  ): boolean => {
+  ): string | null => {
     const docId = store.getDocIdForItem(db, itemId);
-    return docId !== null && canAccessDoc(store.getDoc(db, docId), c.get('user').id);
+    return docId !== null && canAccessDoc(store.getDoc(db, docId), c.get('user').id)
+      ? docId
+      : null;
   };
 
   app.use('*', async (c, next) => {
@@ -168,6 +178,53 @@ export function buildApp(deps: AppDeps): Hono<AppEnv> {
     return c.body(null, 204);
   });
 
+  // --- realtime (B3, PLAN §7) ---
+
+  /** Per-subscriber visibility filter: private docs → owner only. */
+  const viewerCanSee =
+    (userId: string) =>
+    (docId: string): boolean =>
+      canAccessDoc(store.getDoc(db, docId), userId);
+
+  app.get('/api/events', (c) => {
+    const user = c.get('user');
+    c.header('X-Accel-Buffering', 'no'); // proxy safety (PLAN §5.6)
+    return streamSSE(c, async (stream) => {
+      let resolveAbort: () => void = () => {};
+      const aborted = new Promise<void>((resolve) => {
+        resolveAbort = resolve;
+      });
+
+      const unsubscribe = hub.subscribe({
+        send: (event) => {
+          try {
+            void stream.writeSSE({ data: JSON.stringify(event) }).catch(() => {});
+          } catch {
+            /* client vanished mid-write */
+          }
+        },
+        canSee: viewerCanSee(user.id),
+      });
+
+      const heartbeat = setInterval(() => {
+        try {
+          void stream.write(': heartbeat\n\n').catch(() => {});
+        } catch {
+          /* stream already gone */
+        }
+      }, heartbeatMs);
+      heartbeat.unref(); // never keep a test run (or the process) alive
+
+      stream.onAbort(() => {
+        clearInterval(heartbeat);
+        unsubscribe();
+        resolveAbort();
+      });
+
+      await aborted; // keep the stream open until the client disconnects
+    });
+  });
+
   // --- docs ---
 
   app.get('/api/docs', (c) => c.json(store.listDocs(db, c.get('user').id)));
@@ -184,6 +241,7 @@ export function buildApp(deps: AppDeps): Hono<AppEnv> {
       ownerId: c.get('user').id,
       private: body.private === true,
     });
+    hub.publish({ type: 'doc.upsert', docId: doc.id });
     return c.json(doc, 201);
   });
 
@@ -212,12 +270,18 @@ export function buildApp(deps: AppDeps): Hono<AppEnv> {
       content: body.content,
       private: body.private,
     });
-    return doc ? c.json(doc) : notFound(c);
+    if (!doc) return notFound(c);
+    hub.publish({ type: 'doc.upsert', docId });
+    return c.json(doc);
   });
 
   app.delete('/api/docs/:id', (c) => {
     const docId = c.req.param('id');
     if (!canAccessDoc(store.getDoc(db, docId), c.get('user').id)) return notFound(c);
+    // Publish before the delete: per-subscriber filtering checks current
+    // visibility, and the doc is gone afterwards. Clients refetch (the truth),
+    // so a phantom event on a failed delete is self-healing.
+    hub.publish({ type: 'doc.delete', docId });
     return store.deleteDoc(db, docId) ? c.body(null, 204) : notFound(c);
   });
 
@@ -237,12 +301,15 @@ export function buildApp(deps: AppDeps): Hono<AppEnv> {
     const text = trimmedText(body?.text);
     if (!text) return c.json({ error: 'text is required' }, 400);
     const item = store.createItem(db, docId, text);
-    return item ? c.json(item, 201) : notFound(c);
+    if (!item) return notFound(c);
+    hub.publish({ type: 'item.upsert', docId, itemId: item.id });
+    return c.json(item, 201);
   });
 
   app.patch('/api/items/:id', async (c) => {
     const itemId = c.req.param('id');
-    if (!accessibleDocOfItem(c, itemId)) return notFound(c);
+    const docId = accessibleDocIdOfItem(c, itemId);
+    if (!docId) return notFound(c);
     const body = await readJsonBody<UpdateItemBody>(c);
     if (!body || (body.text === undefined && body.done === undefined)) {
       return c.json({ error: 'nothing to update' }, 400);
@@ -251,13 +318,18 @@ export function buildApp(deps: AppDeps): Hono<AppEnv> {
       text: body.text,
       done: body.done,
     });
-    return item ? c.json(item) : notFound(c);
+    if (!item) return notFound(c);
+    hub.publish({ type: 'item.upsert', docId, itemId });
+    return c.json(item);
   });
 
   app.delete('/api/items/:id', (c) => {
     const itemId = c.req.param('id');
-    if (!accessibleDocOfItem(c, itemId)) return notFound(c);
-    return store.deleteItem(db, itemId) ? c.body(null, 204) : notFound(c);
+    const docId = accessibleDocIdOfItem(c, itemId);
+    if (!docId) return notFound(c);
+    if (!store.deleteItem(db, itemId)) return notFound(c);
+    hub.publish({ type: 'item.delete', docId, itemId });
+    return c.body(null, 204);
   });
 
   // --- static + SPA fallback (production wiring only) ---

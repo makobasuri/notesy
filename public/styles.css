@@ -64,6 +64,11 @@ html, body {
   font-size: 0.85rem;
 }
 
+/* connection indicator (B3) */
+.conn { color: var(--muted); font-size: 0.8rem; white-space: nowrap; }
+.conn-live { color: var(--accent-2); }
+.conn-down { color: var(--danger); }
+
 /* session / login (B2) */
 .user-area {
   margin-left: auto;

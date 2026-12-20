@@ -6,14 +6,19 @@
  * NEVER innerHTML. Batch 3 adds SSE live updates; batch 4 completes the UI.
  */
 import { api } from './api.js';
+import { connectEvents, type EventStream } from './sse.js';
 import type { Doc, Item, DocSummary, User } from '../shared/types.js';
 
 const appRoot = document.querySelector<HTMLElement>('#app')!;
 const statusEl = document.querySelector<HTMLElement>('#status')!;
 const userArea = document.querySelector<HTMLElement>('#user-area')!;
+const connEl = document.querySelector<HTMLElement>('#conn')!;
 
 /** Session user, resolved at boot via GET /api/me (null -> login screen). */
 let currentUser: User | null = null;
+
+/** Live event stream (B3); only connected while signed in. */
+let eventStream: EventStream | null = null;
 
 // --- small utilities -----------------------------------------------------
 
@@ -288,6 +293,39 @@ const itemRow = (docId: string, item: Item): HTMLElement => {
   return row;
 };
 
+// --- realtime (B3) ---------------------------------------------------------
+
+type ConnState = 'off' | 'live' | 'down';
+
+const renderConn = (state: ConnState): void => {
+  connEl.textContent =
+    state === 'live' ? '● live' : state === 'down' ? '○ reconnecting…' : '';
+  connEl.className = state === 'off' ? 'conn' : `conn conn-${state}`;
+};
+
+/** Coalesce bursts of server events into one refetch of the current view. */
+const resync = debounce(() => void render(), 120);
+
+/** Connect (or reconnect) the SSE stream; called on login/boot only. */
+const startEvents = (): void => {
+  eventStream?.close();
+  eventStream = connectEvents({
+    onEvent: (event) => {
+      const route = parseRoute();
+      // Refetch only what the current view can show (PLAN §7).
+      if (route.name === 'list') return resync();
+      if (event.docId !== route.id) return;
+      if (event.type === 'doc.delete') {
+        location.hash = '#/'; // the doc went away — back to the list
+        return;
+      }
+      resync();
+    },
+    onConnectionChange: (connected) => renderConn(connected ? 'live' : 'down'),
+    onResync: resync,
+  });
+};
+
 // --- session (B2) ---------------------------------------------------------
 
 /** Simple person icon, shown left of the username. */
@@ -326,6 +364,9 @@ const renderUserArea = (): void => {
       .logout()
       .then(() => {
         currentUser = null;
+        eventStream?.close();
+        eventStream = null;
+        renderConn('off');
         renderUserArea();
         location.hash = '#/';
         void render();
@@ -378,6 +419,7 @@ const loginView = (): HTMLElement => {
       .then((result) => {
         currentUser = result.user;
         renderUserArea();
+        startEvents();
         location.hash = '#/';
         void render();
       })
@@ -403,8 +445,12 @@ const boot = async (): Promise<void> => {
     currentUser = null;
   }
   renderUserArea();
-  if (currentUser) void render();
-  else renderLogin();
+  if (currentUser) {
+    startEvents();
+    void render();
+  } else {
+    renderLogin();
+  }
 };
 
 window.addEventListener('hashchange', () => void render());

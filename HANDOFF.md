@@ -1,14 +1,17 @@
 # Notesy — HANDOFF
 
-**Current state:** Batch 2 (accounts, sessions, private notes) complete and
-manually tested by the user (2026-12-20): users + scrypt, HMAC session
-cookies, login/logout/me, progressive lockout, private-doc visibility (404
-for non-owners), CSP/nosniff headers, `add-user` CLI, login UI + topbar user
-+ private toggle + 🔒 badge. 20 tests green. The four queued UI design
-notes (PLAN §6.1: Molang smiley logo, profile icon + logout spacing, private
-toggle on the title line, flat checklist rows) are implemented — awaiting
-the user's visual check.
-**Next:** B3 (realtime SSE); gate G1 review after B3.
+**Current state:** Batch 3 (realtime SSE) complete (2026-12-20): `GET
+/api/events` (streamSSE, 25 s heartbeat, `X-Accel-Buffering: no`), in-process
+pub/sub hub (`src/server/events.ts`) with per-subscriber visibility filtering
+(private → owner only), publish after every mutation (ids only; clients
+refetch — PLAN §7), client `src/client/sse.ts` (EventSource wrapper,
+auto-reconnect + full resync on reconnect), topbar connection indicator
+(`#conn`: ● live / ○ reconnecting…), stream closed on logout. 24 tests green
+(4 SSE). Live two-user curl smoke verified delivery + private filtering
+(<1 s). B2 + UI design notes done earlier; logo finalised by the user
+(small-caps "n" + smiley-with-pen as the "O", commit c38db49).
+**Next:** gate G1 review (due after B3 per PLAN §10), then B4 (client
+completion: optimistic UI, toasts, safe-area, install button).
 
 ## Read first
 
@@ -25,7 +28,7 @@ npm run check     # gate: typecheck + build + tests — must exit 0
 npm run dev       # dev loop (tsc watch + server watch) → http://localhost:3717
 ```
 
-## What exists (B1 + B2)
+## What exists (B1 – B3)
 
 - `src/server/db.ts` — schema + all queries (users, docs with `owner_id` +
   `private`, items, meta; visibility-aware `listDocs`). Only module importing
@@ -35,28 +38,35 @@ npm run dev       # dev loop (tsc watch + server watch) → http://localhost:371
   expiry), secret resolution (env → `data/secret`, 0600), progressive
   lockout factory (injectable clock), `canAccessDoc` visibility rule.
 - `src/server/app.ts` — `buildApp({db, secret, secureCookies?, lockout?,
-  publicDir?, clientDir?})`: public health + login, session gate on all
-  other `/api/*`, docs/items CRUD with 404-for-inaccessible visibility,
-  owner-only privacy toggle (403 otherwise), CSP + nosniff headers.
+  hub?, sseHeartbeatMs?, publicDir?, clientDir?})`: public health + login,
+  session gate on all other `/api/*`, docs/items CRUD with
+  404-for-inaccessible visibility, owner-only privacy toggle (403
+  otherwise), CSP + nosniff headers, `GET /api/events` SSE stream with a
+  publish after every mutation.
+- `src/server/events.ts` — in-process pub/sub hub; subscribers carry a
+  `canSee(docId)` filter (private docs → owner only).
 - `src/server/main.ts` — entry (env: NOTESY_PORT/DB/SECRET/SECURE_COOKIES),
   listen, signals.
 - `src/scripts/add-user.ts` — `npm run add-user -- <name> [--reset-password]`;
   hidden password prompt (piped input works; hand-rolled byte prompt because
   readline's question() races on piped multi-line input).
-- `src/client/{api,main}.ts` — login screen, topbar username + logout,
-  private toggle (owner only), 🔒 badge; hash router, list view, note editor
-  with debounced autosave, checklist add/toggle/delete. **Still a pattern
-  reference, not the final UX** (B4 completes it).
+- `src/client/{api,main,sse}.ts` — login screen, topbar username + logout,
+  private toggle (owner only), 🔒 badge, connection indicator; hash router,
+  list view, note editor with debounced autosave, checklist add/toggle/
+  delete; SSE events refetch the current view (doc.delete on the open doc
+  → back to list). **Still a pattern reference, not the final UX** (B4
+  completes it).
 - `public/{index.html,styles.css}` — dark theme, design tokens in `:root`,
   login/session/private-toggle styles.
-- `test/api.test.ts` (7) + `test/auth.test.ts` (13) — via `app.request()` on
-  an in-memory DB; lockout tests use an injectable clock (no sleeps).
+- `test/api.test.ts` (7) + `test/auth.test.ts` (13) + `test/sse.test.ts`
+  (4) — via `app.request()` on an in-memory DB; lockout tests use an
+  injectable clock, SSE tests an injected 40 ms heartbeat (no long sleeps).
 - `.env.example`, README, PLAN.md, this file.
 
 ## Not built yet (see PLAN.md §10 for details)
 
-- B3 SSE realtime (per-subscriber filtering) · B4 client completion ·
-  B5 PWA install + offline outbox + icons · B6 hardening/docs/tag.
+- B4 client completion · B5 PWA install + offline outbox + icons ·
+  B6 hardening/docs/tag.
 
 ## Conventions (hard rules)
 
@@ -86,9 +96,10 @@ on alice's private doc (read AND write) but sees the shared doc; lockout
 (3 free → 429). Browser spot-check of the login screen + private toggle is
 still worth doing once.
 
-**After B3 (sync):** open two browser tabs (or phone + laptop), add/check
-items in one, confirm the other updates <1 s; throttle/offline one tab,
-confirm indicator flips and resync happens on reconnect.
+**After B3 (done via curl, 2026-12-20):** two live streams received every
+mutation (doc/item upsert + delete) in <1 s; private-doc events stayed with
+the owner on both streams. Still worth doing in a browser: indicator flips
+on sleep/wake and resync on reconnect (no browser automation in this env).
 
 **After B5 (PWA):** Android Chrome → menu → "Install app"; launch standalone;
 airplane-mode test: shell + last data load, offline adds queue and sync.

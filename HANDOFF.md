@@ -6,12 +6,16 @@ pub/sub hub (`src/server/events.ts`) with per-subscriber visibility filtering
 (private → owner only), publish after every mutation (ids only; clients
 refetch — PLAN §7), client `src/client/sse.ts` (EventSource wrapper,
 auto-reconnect + full resync on reconnect), topbar connection indicator
-(`#conn`: ● live / ○ reconnecting…), stream closed on logout. 24 tests green
+(`#conn`: ● live / ○ reconnecting…), stream closed on logout. 25 tests green
 (4 SSE). Live two-user curl smoke verified delivery + private filtering
-(<1 s). B2 + UI design notes done earlier; logo finalised by the user
+(<1 s). Gate G1 reviewed and PASSED 2026-12-20 (scope: API/sync contract,
+auth posture, XSS rule; evidence: `npm run check` 24/24 + two-user curl SSE
+smoke); the delete-permission question (non-owner deleting shared docs) was
+resolved by user decision 2026-12-20 and is now pinned by a test. B2 + UI
+design notes done earlier; logo finalised by the user
 (small-caps "n" + smiley-with-pen as the "O", commit c38db49).
-**Next:** gate G1 review (due after B3 per PLAN §10), then B4 (client
-completion: optimistic UI, toasts, safe-area, install button).
+**Next:** B4 — client completion (optimistic UI, toasts, safe-area insets,
+install button per PLAN §6/§7).
 
 ## Read first
 
@@ -58,7 +62,7 @@ npm run dev       # dev loop (tsc watch + server watch) → http://localhost:371
   completes it).
 - `public/{index.html,styles.css}` — dark theme, design tokens in `:root`,
   login/session/private-toggle styles.
-- `test/api.test.ts` (7) + `test/auth.test.ts` (13) + `test/sse.test.ts`
+- `test/api.test.ts` (7) + `test/auth.test.ts` (14) + `test/sse.test.ts`
   (4) — via `app.request()` on an in-memory DB; lockout tests use an
   injectable clock, SSE tests an injected 40 ms heartbeat (no long sleeps).
 - `.env.example`, README, PLAN.md, this file.
@@ -98,8 +102,9 @@ still worth doing once.
 
 **After B3 (done via curl, 2026-12-20):** two live streams received every
 mutation (doc/item upsert + delete) in <1 s; private-doc events stayed with
-the owner on both streams. Still worth doing in a browser: indicator flips
-on sleep/wake and resync on reconnect (no browser automation in this env).
+the owner on both streams — satisfies G1's manual 2-tab sync test (G1 passed
+2026-12-20). Still worth doing in a browser (user item): indicator flips on
+sleep/wake and resync on reconnect (no browser automation in this env).
 
 **After B5 (PWA):** Android Chrome → menu → "Install app"; launch standalone;
 airplane-mode test: shell + last data load, offline adds queue and sync.

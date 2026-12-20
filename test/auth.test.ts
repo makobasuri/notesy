@@ -356,6 +356,43 @@ test('shared docs: anyone signed in can edit, but only the owner toggles privacy
   );
 });
 
+test('delete rule: any signed-in user can delete a shared doc; private docs stay owner-only', async () => {
+  const aliceCookie = sessionCookieFrom(await login(app, 'alice'));
+  const bobCookie = sessionCookieFrom(await login(app, 'bob'));
+
+  // shared doc: bob (non-owner) can delete it; it's then gone for alice too
+  const sharedDoc = (await (
+    await createDoc(aliceCookie, { kind: 'note', title: 'Deletable shared' })
+  ).json()) as { id: string };
+  assert.equal(
+    (
+      await app.request(`/api/docs/${sharedDoc.id}`, { method: 'DELETE', headers: { cookie: bobCookie } })
+    ).status,
+    204,
+  );
+  assert.equal(
+    (await app.request(`/api/docs/${sharedDoc.id}`, { headers: { cookie: aliceCookie } })).status,
+    404,
+  );
+
+  // private doc: bob gets 404 (no existence leak); only alice can delete it
+  const privateDoc = (await (
+    await createDoc(aliceCookie, { kind: 'note', title: 'Deletable private', private: true })
+  ).json()) as { id: string };
+  assert.equal(
+    (
+      await app.request(`/api/docs/${privateDoc.id}`, { method: 'DELETE', headers: { cookie: bobCookie } })
+    ).status,
+    404,
+  );
+  assert.equal(
+    (
+      await app.request(`/api/docs/${privateDoc.id}`, { method: 'DELETE', headers: { cookie: aliceCookie } })
+    ).status,
+    204,
+  );
+});
+
 // --- progressive lockout (PLAN §5.4) --------------------------------------
 
 test('lockout: 3 free failures, 4th locks 5 min, 429 during lock, success resets', async () => {

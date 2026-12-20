@@ -152,8 +152,11 @@ for a household app, not a multi-tenant product.
 3. **Authorization (private notes):** a doc is accessible iff
    `private = 0 OR owner_id = currentUser`. Enforced on every docs/items
    route (items via parent doc); inaccessible → **404, never 403**. Only the
-   owner may toggle `private` or delete their doc. Anyone signed in can edit
-   shared docs — no per-doc edit permissions (non-goal).
+   owner may toggle `private`. Deleting follows the §4 access rule: anyone
+   who can access a doc can delete it (shared docs: any signed in user;
+   private docs: owner only, since others get 404). User decision
+   2026-12-20. Anyone signed in can edit shared docs — no per-doc edit
+   permissions (non-goal).
 4. **Brute force — progressive lockout (user decision):** per-username
    counter. Failures 1–3 are normal; from failure #4 onward each failed
    attempt sets `lockUntil = now + 5 min` (consecutive failures keep pushing

@@ -1,9 +1,10 @@
 # Notesy — HANDOFF
 
-**Current state:** Batch 1 (scaffold + worked slice) complete; style pass
-applied. PLAN.md updated after G0 review (2026-12-19): per-user accounts +
-private notes, progressive login lockout, Tailscale hosting, unit-tests-only.
-Awaiting user approval to start B2 (gate G0).
+**Current state:** Batch 2 (accounts, sessions, private notes) complete:
+users + scrypt, HMAC session cookies, login/logout/me, progressive lockout,
+private-doc visibility (404 for non-owners), CSP/nosniff headers, `add-user`
+CLI, login UI + topbar user + private toggle + 🔒 badge. 20 tests green.
+Next: B3 (realtime SSE) — gate G1 review after B3.
 
 ## Read first
 
@@ -20,25 +21,38 @@ npm run check     # gate: typecheck + build + tests — must exit 0
 npm run dev       # dev loop (tsc watch + server watch) → http://localhost:3717
 ```
 
-## What exists (B1)
+## What exists (B1 + B2)
 
-- `src/server/db.ts` — schema + all queries (docs, items, meta). Only module
-  importing `node:sqlite`.
-- `src/server/app.ts` — `buildApp({db, publicDir?, clientDir?})`: health,
-  docs CRUD, items CRUD, JSON errors, optional static + SPA fallback.
-- `src/server/main.ts` — entry (env: NOTESY_PORT/DB), listen, signals.
-- `src/client/{api,main}.ts` — worked-example slice: hash router, list view,
-  note editor with debounced autosave, checklist add/toggle/delete.
-  **This is a pattern reference, not the final UX** (B4 completes it).
-- `public/{index.html,styles.css}` — dark theme, design tokens in `:root`.
-- `test/api.test.ts` — 7 contract tests via `app.request()` on in-memory DB.
+- `src/server/db.ts` — schema + all queries (users, docs with `owner_id` +
+  `private`, items, meta; visibility-aware `listDocs`). Only module importing
+  `node:sqlite`.
+- `src/server/auth.ts` — scrypt hashing (N=16384/r=8/p=1), HMAC session
+  cookie sign/verify (`userId.exp.sig`, 7 d, sliding refresh < 24 h before
+  expiry), secret resolution (env → `data/secret`, 0600), progressive
+  lockout factory (injectable clock), `canAccessDoc` visibility rule.
+- `src/server/app.ts` — `buildApp({db, secret, secureCookies?, lockout?,
+  publicDir?, clientDir?})`: public health + login, session gate on all
+  other `/api/*`, docs/items CRUD with 404-for-inaccessible visibility,
+  owner-only privacy toggle (403 otherwise), CSP + nosniff headers.
+- `src/server/main.ts` — entry (env: NOTESY_PORT/DB/SECRET/SECURE_COOKIES),
+  listen, signals.
+- `src/scripts/add-user.ts` — `npm run add-user -- <name> [--reset-password]`;
+  hidden password prompt (piped input works; hand-rolled byte prompt because
+  readline's question() races on piped multi-line input).
+- `src/client/{api,main}.ts` — login screen, topbar username + logout,
+  private toggle (owner only), 🔒 badge; hash router, list view, note editor
+  with debounced autosave, checklist add/toggle/delete. **Still a pattern
+  reference, not the final UX** (B4 completes it).
+- `public/{index.html,styles.css}` — dark theme, design tokens in `:root`,
+  login/session/private-toggle styles.
+- `test/api.test.ts` (7) + `test/auth.test.ts` (13) — via `app.request()` on
+  an in-memory DB; lockout tests use an injectable clock (no sleeps).
 - `.env.example`, README, PLAN.md, this file.
 
 ## Not built yet (see PLAN.md §10 for details)
 
-- B2 accounts/sessions/private notes + lockout + login UI · B3 SSE realtime
-  (per-subscriber filtering) · B4 client completion · B5 PWA install +
-  offline outbox + icons · B6 hardening/docs/tag.
+- B3 SSE realtime (per-subscriber filtering) · B4 client completion ·
+  B5 PWA install + offline outbox + icons · B6 hardening/docs/tag.
 
 ## Conventions (hard rules)
 
@@ -61,6 +75,12 @@ npm run dev       # dev loop (tsc watch + server watch) → http://localhost:371
 - Node 26 + npm available; `node:sqlite` works without flags.
 
 ## Manual checklists
+
+**After B2 (done via curl, 2026-12-20):** unauthenticated `/api/*` → 401;
+`add-user` ×2; alice creates private + shared doc; bob (non-owner) gets 404
+on alice's private doc (read AND write) but sees the shared doc; lockout
+(3 free → 429). Browser spot-check of the login screen + private toggle is
+still worth doing once.
 
 **After B3 (sync):** open two browser tabs (or phone + laptop), add/check
 items in one, confirm the other updates <1 s; throttle/offline one tab,

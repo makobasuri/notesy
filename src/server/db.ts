@@ -20,6 +20,8 @@ interface DocRow {
   kind: string;
   title: string;
   content: string;
+  owner_id: string;
+  private: number;
   created_at: number;
   updated_at: number;
 }
@@ -41,6 +43,27 @@ interface DocListRow {
   updated_at: number;
   item_count: number;
   done_count: number;
+  private: number;
+}
+
+/**
+ * Internal user row — password material never leaves the server; the shared
+ * `User` type ({id, username}) is the public shape.
+ */
+export interface StoredUser {
+  id: string;
+  username: string;
+  pwHash: string;
+  pwSalt: string;
+  createdAt: number;
+}
+
+interface UserRow {
+  id: string;
+  username: string;
+  pw_hash: string;
+  pw_salt: string;
+  created_at: number;
 }
 
 const toKind = (value: string): DocKind =>
@@ -51,8 +74,18 @@ const toDoc = (row: DocRow): Doc => ({
   kind: toKind(row.kind),
   title: row.title,
   content: row.content,
+  ownerId: row.owner_id,
+  private: row.private === 1,
   createdAt: Number(row.created_at),
   updatedAt: Number(row.updated_at),
+});
+
+const toStoredUser = (row: UserRow): StoredUser => ({
+  id: row.id,
+  username: row.username,
+  pwHash: row.pw_hash,
+  pwSalt: row.pw_salt,
+  createdAt: Number(row.created_at),
 });
 
 const toItem = (row: ItemRow): Item => ({
@@ -72,8 +105,17 @@ const SCHEMA_SQL = `
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    pw_hash TEXT NOT NULL,
+    pw_salt TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS docs (
     id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL REFERENCES users(id),
+    private INTEGER NOT NULL DEFAULT 0,
     kind TEXT NOT NULL CHECK (kind IN ('note', 'checklist')),
     title TEXT NOT NULL DEFAULT '',
     content TEXT NOT NULL DEFAULT '',
@@ -103,18 +145,58 @@ export const openDb = (path = ':memory:'): Db => {
 const changedRows = (info: unknown): number =>
   Number((info as { changes?: number | bigint } | undefined)?.changes ?? 0);
 
+// --- users ---
+
+export const createUser = (
+  db: Db,
+  input: { username: string; pwHash: string; pwSalt: string },
+): StoredUser => {
+  const id = randomUUID();
+  db.raw
+    .prepare(
+      'INSERT INTO users (id, username, pw_hash, pw_salt, created_at) VALUES (?, ?, ?, ?, ?)',
+    )
+    .run(id, input.username, input.pwHash, input.pwSalt, Date.now());
+  return findUserById(db, id)!;
+};
+
+export const findUserById = (db: Db, id: string): StoredUser | null => {
+  const row = oneRow<UserRow>(db.raw.prepare('SELECT * FROM users WHERE id = ?').get(id));
+  return row ? toStoredUser(row) : null;
+};
+
+export const findUserByUsername = (db: Db, username: string): StoredUser | null => {
+  const row = oneRow<UserRow>(db.raw.prepare('SELECT * FROM users WHERE username = ?').get(username));
+  return row ? toStoredUser(row) : null;
+};
+
+export const updateUserPassword = (
+  db: Db,
+  id: string,
+  pwHash: string,
+  pwSalt: string,
+): boolean =>
+  changedRows(
+    db.raw.prepare('UPDATE users SET pw_hash = ?, pw_salt = ? WHERE id = ?').run(pwHash, pwSalt, id),
+  ) > 0;
+
 // --- docs ---
 
+/**
+ * Docs visible to `viewerId`: everything shared, plus private docs the viewer
+ * owns (PLAN §5.3 — enforced here so no route can forget it).
+ */
 const LIST_DOCS_SQL = `
-  SELECT d.id, d.kind, d.title, d.updated_at,
+  SELECT d.id, d.kind, d.title, d.updated_at, d.private,
          (SELECT COUNT(*) FROM items i WHERE i.doc_id = d.id) AS item_count,
          (SELECT COUNT(*) FROM items i WHERE i.doc_id = d.id AND i.done = 1) AS done_count
   FROM docs d
+  WHERE d.private = 0 OR d.owner_id = ?
   ORDER BY d.updated_at DESC
 `;
 
-export const listDocs = (db: Db): DocSummary[] =>
-  (db.raw.prepare(LIST_DOCS_SQL).all() as unknown as DocListRow[]).map(
+export const listDocs = (db: Db, viewerId: string): DocSummary[] =>
+  (db.raw.prepare(LIST_DOCS_SQL).all(viewerId) as unknown as DocListRow[]).map(
     (row) => ({
       id: row.id,
       kind: toKind(row.kind),
@@ -122,6 +204,7 @@ export const listDocs = (db: Db): DocSummary[] =>
       updatedAt: Number(row.updated_at),
       itemCount: Number(row.item_count),
       doneCount: Number(row.done_count),
+      private: row.private === 1,
     }),
   );
 
@@ -132,19 +215,28 @@ export const getDoc = (db: Db, id: string): Doc | null => {
 
 export const createDoc = (
   db: Db,
-  input: { kind: DocKind; title?: string; content?: string },
+  input: { kind: DocKind; title?: string; content?: string; ownerId: string; private?: boolean },
 ): Doc => {
   const id = randomUUID();
   const now = Date.now();
   db.raw
     .prepare(
-      'INSERT INTO docs (id, kind, title, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+      'INSERT INTO docs (id, owner_id, private, kind, title, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     )
-    .run(id, input.kind, input.title ?? '', input.content ?? '', now, now);
+    .run(
+      id,
+      input.ownerId,
+      input.private === true ? 1 : 0,
+      input.kind,
+      input.title ?? '',
+      input.content ?? '',
+      now,
+      now,
+    );
   return getDoc(db, id)!;
 };
 
-type DocPatch = { title?: string; content?: string };
+type DocPatch = { title?: string; content?: string; private?: boolean };
 
 /**
  * Declarative patch application: defined patch fields become SET clauses,
@@ -171,7 +263,16 @@ const applyPatch = (
 };
 
 export const updateDoc = (db: Db, id: string, patch: DocPatch): Doc | null => {
-  applyPatch(db, 'docs', id, patchClauses(patch));
+  applyPatch(
+    db,
+    'docs',
+    id,
+    patchClauses({
+      title: patch.title,
+      content: patch.content,
+      private: patch.private === undefined ? undefined : patch.private ? 1 : 0,
+    }),
+  );
   return getDoc(db, id);
 };
 
@@ -226,3 +327,9 @@ export const updateItem = (db: Db, id: string, patch: ItemPatch): Item | null =>
 
 export const deleteItem = (db: Db, id: string): boolean =>
   changedRows(db.raw.prepare('DELETE FROM items WHERE id = ?').run(id)) > 0;
+
+/** Parent doc id of an item — item routes enforce visibility via this. */
+export const getDocIdForItem = (db: Db, itemId: string): string | null =>
+  oneRow<{ doc_id: string }>(
+    db.raw.prepare('SELECT doc_id FROM items WHERE id = ?').get(itemId),
+  )?.doc_id ?? null;

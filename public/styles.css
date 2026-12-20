@@ -50,6 +50,43 @@ html, body {
   font-size: 0.85rem;
 }
 
+/* session / login (B2) */
+.user-area {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.user-name { color: var(--muted); font-size: 0.85rem; }
+
+.login-view { display: flex; justify-content: center; padding-top: 8vh; }
+.login-card {
+  width: 100%;
+  max-width: 340px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px;
+}
+.login-form { display: flex; flex-direction: column; gap: 12px; }
+.login-title { margin: 0; font-size: 1.1rem; }
+.login-error { margin: 0; min-height: 1.3em; font-size: 0.85rem; }
+
+.private-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 0.9rem;
+  cursor: pointer;
+  user-select: none;
+}
+.private-toggle input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent-2);
+}
+
 .app {
   max-width: 760px;
   margin: 0 auto;
@@ -109,6 +146,7 @@ html, body {
 }
 .badge-note { color: var(--accent); }
 .badge-checklist { color: var(--accent-2); }
+.badge-private { border-color: transparent; padding: 2px 4px; }
 
 .empty { color: var(--muted); text-align: center; padding: 40px 0; }
 .error { color: var(--danger); }

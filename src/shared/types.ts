@@ -14,6 +14,10 @@ export interface Doc {
   title: string;
   /** Free text for notes; unused for checklists. */
   content: string;
+  /** Creator; drives the private rule (only the owner may toggle it). */
+  ownerId: string;
+  /** true = only the owner sees/edits this doc. */
+  private: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -36,6 +40,8 @@ export interface DocSummary {
   updatedAt: number;
   itemCount: number;
   doneCount: number;
+  /** Drives the 🔒 badge; the server already filters private docs to owners. */
+  private: boolean;
 }
 
 // --- request bodies ---
@@ -48,6 +54,12 @@ export interface User {
 export interface LoginBody {
   username: string;
   password: string;
+}
+
+/** Success shape of POST /api/login (failures are `{ error }` + 401/429). */
+export interface LoginResult {
+  ok: true;
+  user: User;
 }
 
 export interface CreateDocBody {

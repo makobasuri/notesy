@@ -6,10 +6,14 @@
  * NEVER innerHTML. Batch 3 adds SSE live updates; batch 4 completes the UI.
  */
 import { api } from './api.js';
-import type { Doc, Item, DocSummary } from '../shared/types.js';
+import type { Doc, Item, DocSummary, User } from '../shared/types.js';
 
 const appRoot = document.querySelector<HTMLElement>('#app')!;
 const statusEl = document.querySelector<HTMLElement>('#status')!;
+const userArea = document.querySelector<HTMLElement>('#user-area')!;
+
+/** Session user, resolved at boot via GET /api/me (null -> login screen). */
+let currentUser: User | null = null;
 
 // --- small utilities -----------------------------------------------------
 
@@ -61,6 +65,7 @@ const reportError = (action: string, err: unknown): void =>
 // --- rendering -----------------------------------------------------------
 
 const render = async (): Promise<void> => {
+  if (!currentUser) return renderLogin();
   const route = parseRoute();
   appRoot.replaceChildren();
   try {
@@ -120,6 +125,9 @@ const docCard = (doc: DocSummary): HTMLElement => {
       'div',
       { class: 'card-meta' },
       element('span', { class: `badge badge-${doc.kind}` }, doc.kind),
+      ...(doc.private
+        ? [element('span', { class: 'badge badge-private', title: 'Private — only the owner sees this' }, '🔒')]
+        : []),
       element('span', {}, meta),
     ),
     element('button', { class: 'btn btn-ghost btn-delete', title: 'Delete' }, '✕'),
@@ -157,12 +165,36 @@ const docView = async (id: string): Promise<HTMLElement> => {
   });
   titleInput.addEventListener('input', () => saveField('title')(titleInput.value));
 
+  const toggle = privateToggle(doc);
   return element(
     'div',
     { class: 'view' },
     element('a', { class: 'btn btn-ghost', href: '#/' }, '← All documents'),
     titleInput,
+    ...(toggle ? [toggle] : []),
     doc.kind === 'note' ? noteEditor(doc) : await checklistView(doc),
+  );
+};
+
+/** "Private — only me" toggle; owner only (server enforces the same rule). */
+const privateToggle = (doc: Doc): HTMLElement | null => {
+  if (doc.ownerId !== currentUser?.id) return null;
+  const checkbox = element('input', { type: 'checkbox' });
+  checkbox.checked = doc.private;
+  checkbox.addEventListener('change', () => {
+    void api
+      .updateDoc(doc.id, { private: checkbox.checked })
+      .then(() => setStatus('Saved'))
+      .catch((err) => {
+        checkbox.checked = !checkbox.checked;
+        reportError('Update', err);
+      });
+  });
+  return element(
+    'label',
+    { class: 'private-toggle' },
+    checkbox,
+    element('span', {}, 'Private — only me'),
   );
 };
 
@@ -243,5 +275,101 @@ const itemRow = (docId: string, item: Item): HTMLElement => {
   return row;
 };
 
+// --- session (B2) ---------------------------------------------------------
+
+const renderUserArea = (): void => {
+  userArea.replaceChildren();
+  if (!currentUser) return;
+  const logoutButton = element(
+    'button',
+    { class: 'btn btn-ghost', title: 'Log out' },
+    'Log out',
+  );
+  logoutButton.addEventListener('click', () => {
+    void api
+      .logout()
+      .then(() => {
+        currentUser = null;
+        renderUserArea();
+        location.hash = '#/';
+        void render();
+      })
+      .catch((err) => reportError('Log out', err));
+  });
+  userArea.append(
+    element('span', { class: 'user-name' }, currentUser.username),
+    logoutButton,
+  );
+};
+
+const loginView = (): HTMLElement => {
+  const errorEl = element('p', { class: 'error login-error', role: 'alert' });
+  const usernameInput = element('input', {
+    class: 'add-input',
+    placeholder: 'Username',
+    'aria-label': 'Username',
+    autocomplete: 'username',
+    autocapitalize: 'none',
+    spellcheck: 'false',
+  });
+  const passwordInput = element('input', {
+    class: 'add-input',
+    type: 'password',
+    placeholder: 'Password',
+    'aria-label': 'Password',
+    autocomplete: 'current-password',
+  });
+  const form = element(
+    'form',
+    { class: 'login-form' },
+    element('h2', { class: 'login-title' }, 'Sign in'),
+    usernameInput,
+    passwordInput,
+    element('button', { class: 'btn btn-accent', type: 'submit' }, 'Log in'),
+    errorEl,
+  );
+  form.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    errorEl.textContent = '';
+    const username = usernameInput.value.trim();
+    const password = passwordInput.value;
+    if (!username || !password) {
+      errorEl.textContent = 'Username and password are required.';
+      return;
+    }
+    void api
+      .login({ username, password })
+      .then((result) => {
+        currentUser = result.user;
+        renderUserArea();
+        location.hash = '#/';
+        void render();
+      })
+      .catch((err) => {
+        errorEl.textContent = (err as Error).message;
+      });
+  });
+  return element(
+    'div',
+    { class: 'login-view' },
+    element('div', { class: 'login-card' }, form),
+  );
+};
+
+const renderLogin = (): void => {
+  appRoot.replaceChildren(loginView());
+};
+
+const boot = async (): Promise<void> => {
+  try {
+    currentUser = await api.me();
+  } catch {
+    currentUser = null;
+  }
+  renderUserArea();
+  if (currentUser) void render();
+  else renderLogin();
+};
+
 window.addEventListener('hashchange', () => void render());
-void render();
+void boot();

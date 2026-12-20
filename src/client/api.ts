@@ -6,6 +6,9 @@ import type {
   Doc,
   Item,
   DocSummary,
+  User,
+  LoginBody,
+  LoginResult,
   CreateDocBody,
   UpdateDocBody,
   UpdateItemBody,
@@ -30,6 +33,13 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  login: (body: LoginBody) =>
+    request<LoginResult>('/api/login', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  logout: () => request<void>('/api/logout', { method: 'POST' }),
+  me: () => request<User>('/api/me'),
   listDocs: () => request<DocSummary[]>('/api/docs'),
   createDoc: (body: CreateDocBody) =>
     request<Doc>('/api/docs', { method: 'POST', body: JSON.stringify(body) }),

@@ -1,0 +1,17 @@
+services:
+  notesy:
+    build: .
+    image: notesy:0.1.0
+    container_name: notesy
+    ports:
+      # Loopback only — reach it via `tailscale serve --bg 3717` on the host
+      # (automatic HTTPS for the PWA). Use "3717:3717" to expose on the LAN.
+      - "127.0.0.1:3717:3717"
+    volumes:
+      # notesy.db + the auto-generated session secret.
+      # On the host: mkdir data && sudo chown 1000:1000 data (container uid).
+      - ./data:/app/data
+    environment:
+      # Correct for tailscale serve's HTTPS. Remove when serving plain HTTP.
+      - NOTESY_SECURE_COOKIES=1
+    restart: unless-stopped

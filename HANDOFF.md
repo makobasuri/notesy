@@ -11,6 +11,17 @@ troubleshooting); `.env.example` finalized. **Gate G2 PASSED 2026-12-20** —
 user tested the installed PWA on a real Android device over `tailscale
 serve` ("everything seems to be working fine"). 28 tests green.
 
+Post-v0.1.0 (2026-12-20): Docker packaging — `Dockerfile` (multi-stage,
+node:24-slim, non-root uid 1000, HEALTHCHECK on /api/health; the build stage
+runs the test suite to validate node:sqlite on the base image),
+`compose.yaml` (bind-mounts ./data, loopback-only :3717 for `tailscale
+serve`, NOTESY_SECURE_COOKIES=1), `.dockerignore`, README "Running with
+Docker". **Not build-tested locally** — this sandbox cannot reach the Docker
+daemon (socket EACCES despite group membership); the first `docker compose
+up --build` happens on the NAS. User code review of v0.1.0: "looks fine";
+follow-up notes deferred by the user (`prompts/b6-review-followups-coder.md`,
+untracked).
+
 Batch 5 (PWA + offline basics) complete (2026-12-20):
 `public/manifest.webmanifest` + `public/sw.js` (precache app shell; every
 same-origin GET is network-first with a last-known-cache fallback, so the app
@@ -31,8 +42,10 @@ two-user curl SSE smoke; the delete-permission question was resolved by user
 decision 2026-12-20 and is pinned by a test). B2 + UI design notes done
 earlier; logo finalised by the user (small-caps "n" + smiley-with-pen as the
 "O", commit c38db49).
-**Next:** G3 — final acceptance: reviewer pass + user walkthrough of the
-README from a clean clone. All PLAN §10 batches are complete.
+**Next:** G3 — final acceptance: user walkthrough of the README from a clean
+clone (user code review of v0.1.0 done 2026-12-20 — "looks fine"; follow-up
+notes in `prompts/b6-review-followups-coder.md` deferred by the user). All
+PLAN §10 batches are complete.
 
 ## Read first
 

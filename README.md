@@ -26,6 +26,33 @@ model — there is no signup endpoint): create more with `npm run add-user --
 For development: `npm run dev` (watch mode). The gate that combines
 typecheck + build + tests: `npm run check` (must exit 0).
 
+## Running with Docker
+
+Alternative to the Quickstart for NAS/containers: one container, all state
+in `./data`.
+
+```sh
+cd notesy                                 # this repo, on the Docker host
+mkdir data && sudo chown 1000:1000 data  # the container runs as uid 1000
+docker compose up -d --build
+docker compose exec notesy node dist/src/scripts/add-user.js -- alice
+```
+
+The container listens on `127.0.0.1:3717` — for HTTPS and phone access use
+the Tailscale section below (`NOTESY_SECURE_COOKIES=1` is already set in
+`compose.yaml`, which is correct for `tailscale serve`).
+
+- **Accounts:** `docker compose exec notesy node dist/src/scripts/add-user.js
+  -- <username> [--reset-password]` (asks for the password twice; to script
+  it: `printf 'pw\npw\n' | docker compose exec -T notesy node …`).
+- **Backup:** `docker compose down`, then copy `data/` — same as below.
+- **Updates:** `git pull && docker compose up -d --build` (rebuilds the
+  image; the build stage runs the test suite, so a broken build fails loudly).
+- **Migrating from the bare install above:** stop the server, copy
+  `data/notesy.db*` into this folder's `data/`.
+- **"attempt to write a readonly database"** in the container log → the host
+  `data/` folder isn't owned by uid 1000: `sudo chown -R 1000:1000 data`.
+
 ## Install as an app (Android)
 
 Notesy is a PWA — no app store needed:
@@ -87,7 +114,8 @@ Copy `.env.example` to `.env` (gitignored) to override defaults:
 - **Writes fail with 500 / "attempt to write a readonly database"** — the
   server user can't write `data/notesy.db` (file ownership, e.g. after
   restoring a backup as another user). `chown` the files to the server user,
-  or move them aside so fresh ones are created.
+  or move them aside so fresh ones are created. Under Docker, the host
+  `data/` folder must be owned by uid 1000: `sudo chown -R 1000:1000 data`.
 - **Port in use** — change `NOTESY_PORT`.
 - **"too many failed attempts" (429)** — progressive lockout after 3 failed
   logins; wait ~5 minutes (each further miss extends it). Successful logins
@@ -104,6 +132,8 @@ src/client/   vanilla TS SPA (compiled to dist/src/client, served at /assets)
 src/shared/   types only — never runtime values (import type across the boundary)
 public/       index.html, styles.css, manifest.webmanifest, sw.js, icons/
 scripts/      dev loop + deterministic PNG icon generator
+Dockerfile    multi-stage image build (see "Running with Docker")
+compose.yaml  stack definition: ./data bind-mount, loopback :3717
 test/         node:test API contract tests
 data/         SQLite DB + secret (gitignored)
 ```

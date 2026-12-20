@@ -1,0 +1,12 @@
+# Build context hygiene — the image only needs package files, tsconfig, src,
+# test, and public. Everything else (deps, build output, user data, docs)
+# stays out of the context and can never be baked into an image layer.
+node_modules
+dist
+data
+.git
+.env
+.env.example
+prompts
+scripts
+*.md

@@ -198,6 +198,26 @@ Dark, modern, mobile-first (primary device = phone in the shop):
 - B4 polish: connection indicator, optimistic adds, toasts, safe-area insets,
   install button.
 
+### 6.1 Design notes (queued — user review of B2, 2026-12-20)
+
+**Not implemented yet** — queued as the next thing to tackle (separate
+session). Constraints that still apply when implementing: `textContent`
+for user data, CSP `script-src 'self'` (inline SVG markup is fine; no
+inline event handlers), dark tokens in `:root`, `npm run check` green.
+
+1. **Topbar logo** — small simple smiley to the left of the "Notesy"
+   wordmark, in the cutesy style of Molang: a circle with small eyes and a
+   small mouth in the middle.
+2. **Profile area** — the username gets a simple profile icon, icon on the
+   **left** of the name; more space between the profile name and the logout
+   button.
+3. **Private toggle placement** — the "Private — only me" checkbox moves
+   onto the doc **title line**, flex-aligned right (instead of its own row
+   under the title).
+4. **Checklist item rows** — drop the rounded background + border around
+   each item; a plain `border-bottom` separator without background should
+   suffice. Keep the add-item row (input + button) design as is.
+
 ## 7. Sync & conflict policy
 
 - **Protocol:** client mutation → server commit → `publish(event)` → all SSE

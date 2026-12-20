@@ -244,14 +244,22 @@ html, body {
 
 .checklist-progress { display: flex; align-items: center; gap: 10px; }
 .progress-text { color: var(--muted); font-size: 0.85rem; white-space: nowrap; }
+/* native <progress> (no inline styles — CSP style-src 'self'); styling via
+   vendor pseudo-elements only */
 .progress-track {
   flex: 1;
   height: 6px;
-  background: var(--panel-2);
+  border: none;
   border-radius: 999px;
   overflow: hidden;
+  background: var(--panel-2);
+  color: var(--accent-2);
+  appearance: none;
+  -webkit-appearance: none;
 }
-.progress-fill { height: 100%; background: var(--accent-2); border-radius: 999px; }
+.progress-track::-webkit-progress-bar { background: var(--panel-2); border-radius: 999px; }
+.progress-track::-webkit-progress-value { background: var(--accent-2); border-radius: 999px; }
+.progress-track::-moz-progress-bar { background: var(--accent-2); border-radius: 999px; }
 .btn-clear-done { font-size: 0.8rem; padding: 6px 10px; white-space: nowrap; }
 
 .item-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }

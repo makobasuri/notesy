@@ -307,20 +307,14 @@ const checklistHeader = (
     'div',
     { class: 'checklist-progress' },
     element('span', { class: 'progress-text' }, `${doneCount}/${total} done`),
-    element(
-      'div',
-      {
-        class: 'progress-track',
-        role: 'progressbar',
-        'aria-valuemin': '0',
-        'aria-valuemax': String(total),
-        'aria-valuenow': String(doneCount),
-      },
-      element('div', {
-        class: 'progress-fill',
-        style: `width: ${Math.round((doneCount / total) * 100)}%`,
-      }),
-    ),
+    // Native <progress>: value/max are HTML attributes, not inline styles —
+    // CSP `style-src 'self'` blocks style attributes (user finding, 2026-12-20).
+    element('progress', {
+      class: 'progress-track',
+      value: String(doneCount),
+      max: String(total),
+      'aria-hidden': 'true', // the "n/m done" text is the accessible representation
+    }),
   );
   if (doneCount > 0) {
     const button = element(

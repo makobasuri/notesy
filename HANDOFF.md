@@ -192,3 +192,10 @@ reference:
   off `navigator.onLine` (airplane mode is the reliable path); offline
   deletes keep the row visible until replay+resync; note-body conflicts
   resolve to the replayed write.
+
+**B6 executor walkthrough (clean clone, 2026-12-20):** `git clone` → `npm
+install` (5 packages) → `npm run build` → `npm run add-user -- alice`
+(piped password) → `NOTESY_PORT=3723 npm start` → health/login/doc-create/
+doc-list all OK, SPA + manifest served (200), zero server errors, no `.env`
+needed. Satisfies the B6 gate "README walkthrough works from clean clone"
+(executor side); the user-side README walkthrough is part of G3.

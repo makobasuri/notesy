@@ -93,6 +93,10 @@ npm run dev       # dev loop (tsc watch + server watch) → http://localhost:371
   config/ownership errors. Repo-local
   `safe.directory=*` and user.name/email are already set.
 - Node 26 + npm available; `node:sqlite` works without flags.
+- Harness/root-mapped files show up as `nobody:nobody` with ACL masks capping
+  `agent`/`nai` to read → server 500s with `SQLITE_READONLY` on writes; move
+  `data/notesy.db*` + `data/secret` aside (or chown) so the server user owns
+  fresh files (hit 2026-12-20; old files kept as `*.pre-permfix`).
 
 ## Manual checklists
 

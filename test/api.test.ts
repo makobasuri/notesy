@@ -197,3 +197,48 @@ test('deleting a doc cascades to its items', async () => {
     .get(doc.id) as unknown as { n: number };
   assert.equal(Number(count.n), 0);
 });
+
+test('JSON routes require application/json content type (PLAN §5.5)', async () => {
+  const countDocs = (): number =>
+    Number((db.raw.prepare('SELECT COUNT(*) AS n FROM docs').get() as { n: number }).n);
+  const before = countDocs();
+
+  // wrong content type, otherwise-valid JSON body → rejected, nothing created
+  const wrongType = await app.request('/api/docs', {
+    method: 'POST',
+    headers: { cookie: sessionCookie, 'content-type': 'text/plain' },
+    body: JSON.stringify({ kind: 'note', title: 'csrf attempt' }),
+  });
+  assert.equal(wrongType.status, 400);
+
+  // missing content type → rejected too
+  const missing = await app.request('/api/docs', {
+    method: 'POST',
+    headers: { cookie: sessionCookie },
+    body: JSON.stringify({ kind: 'note', title: 'csrf attempt' }),
+  });
+  assert.equal(missing.status, 400);
+
+  assert.equal(countDocs(), before);
+});
+
+test('JSON request bodies are capped at 64 KB (PLAN §5.6)', async () => {
+  const res = await app.request('/api/docs', {
+    method: 'POST',
+    headers: { cookie: sessionCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ kind: 'note', title: 'x'.repeat(70 * 1024) }),
+  });
+  assert.equal(res.status, 413);
+});
+
+test('content-type parameters are accepted (charset etc.)', async () => {
+  const res = await app.request('/api/docs', {
+    method: 'POST',
+    headers: {
+      cookie: sessionCookie,
+      'content-type': 'application/json; charset=utf-8',
+    },
+    body: JSON.stringify({ kind: 'note', title: 'params ok' }),
+  });
+  assert.equal(res.status, 201);
+});

@@ -13,6 +13,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { streamSSE } from 'hono/streaming';
+import { bodyLimit } from 'hono/body-limit';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -71,8 +72,24 @@ const SECURITY_HEADERS: Record<string, string> = {
   'X-Content-Type-Options': 'nosniff',
 };
 
-const readJsonBody = async <T>(c: Context): Promise<T | null> =>
-  (await c.req.json().catch(() => null)) as T | null;
+/** PLAN §5.6: body size cap on JSON routes. */
+const MAX_JSON_BODY_BYTES = 64 * 1024;
+
+/**
+ * PLAN §5.5: JSON bodies must arrive as `application/json` — a cross-origin
+ * page cannot send that as a simple request (it would need a CORS preflight,
+ * which we never allow), so this blocks form/text-plain CSRF from reaching
+ * the JSON parser. Anything else parses as null → the route's existing 400
+ * path. Body-less routes (logout) never call this, so they are unaffected.
+ */
+const readJsonBody = async <T>(c: Context): Promise<T | null> => {
+  const contentType = (c.req.header('content-type') ?? '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+  if (contentType !== 'application/json') return null;
+  return (await c.req.json().catch(() => null)) as T | null;
+};
 
 const notFound = (c: Context): Response => c.json({ error: 'not found' }, 404);
 
@@ -121,6 +138,16 @@ export function buildApp(deps: AppDeps): Hono<AppEnv> {
     }
     await next();
   });
+
+  // PLAN §5.6: cap request bodies on API routes (413 when exceeded). GETs
+  // carry no body and pass straight through.
+  app.use(
+    '/api/*',
+    bodyLimit({
+      maxSize: MAX_JSON_BODY_BYTES,
+      onError: (c) => c.json({ error: 'payload too large' }, 413),
+    }),
+  );
 
   app.onError((err, c) => {
     console.error('[notesy] unhandled error:', err);

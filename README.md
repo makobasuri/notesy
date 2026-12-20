@@ -1,28 +1,76 @@
 # Notesy
 
-Simple, self-hosted notes + checklists with real-time sync. PWA-installable on
-Android without an app store. Dark UI. Node + TypeScript, SQLite storage,
-one database file to back up.
+Simple, self-hosted notes + checklists with real-time sync across devices.
+PWA-installable on Android without an app store. Dark UI. Node + TypeScript,
+SQLite storage — the whole app state is one database file.
 
-**Status:** design + scaffold (batch 1 of 6). See [PLAN.md](PLAN.md) for the
-architecture and batch plan, [HANDOFF.md](HANDOFF.md) for the current state
-and executor instructions.
+**Status:** v0.1.0 — feature-complete (see [PLAN.md](PLAN.md) for the
+architecture and batch history, [HANDOFF.md](HANDOFF.md) for current state).
 
 ## Quickstart
+
+Requires Node ≥ 24 (uses the built-in `node:sqlite`).
 
 ```sh
 npm install
 npm run build
-npm run add-user -- alice   # creates the first account (prompts for password)
-npm start                   # or: npm run dev (watch mode) → http://localhost:3717
+npm run add-user -- alice   # creates the first account (asks for a password twice)
+npm start                   # → http://localhost:3717
 ```
 
-Open http://localhost:3717 and log in. For phone access with a real cert
-(PWA install), see the Tailscale section once batch 6 lands:
-`tailscale serve 3717` → `https://<host>.<tailnet>.ts.net`.
+Open http://localhost:3717 and log in. Accounts are CLI-only (household trust
+model — there is no signup endpoint): create more with `npm run add-user --
+<username>`, reset a password with `npm run add-user -- <username>
+--reset-password`.
 
-> `add-user` and login land with batch 2 — until then the scaffold runs
-> without auth (see PLAN.md §10).
+For development: `npm run dev` (watch mode). The gate that combines
+typecheck + build + tests: `npm run check` (must exit 0).
+
+## Install as an app (Android)
+
+Notesy is a PWA — no app store needed:
+
+1. Serve it over HTTPS (below) — `localhost` also counts as secure.
+2. Open it in Chrome on the phone. After the first online load, tap the
+   **Install** button in the topbar (or Chrome menu → *Install app*).
+3. It launches standalone and works offline: edits made offline are queued
+   (the topbar shows `○ offline · n queued`) and replay in order when the
+   connection returns.
+
+## HTTPS via Tailscale (recommended for phone access)
+
+The install prompt and Secure cookies need a real certificate. Tailscale
+provides one automatically, with no open ports on your router:
+
+On the server machine:
+
+```sh
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up                      # log in once
+tailscale serve --bg 3717              # → https://<host>.<tailnet>.ts.net
+NOTESY_SECURE_COOKIES=1 npm start      # Secure flag on the session cookie
+```
+
+On the phone: install the **Tailscale** app, log in to the same account, and
+open the printed `https://<host>.<tailnet>.ts.net` URL.
+
+## Backup
+
+Everything lives in `data/` — the SQLite database and the session-signing
+secret. Stop the server, copy the directory somewhere safe, and copy it back
+to restore. (If the secret is lost it regenerates on next start, which just
+logs everyone out.)
+
+## Configuration
+
+Copy `.env.example` to `.env` (gitignored) to override defaults:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `NOTESY_PORT` | `3717` | listen port |
+| `NOTESY_SECRET` | auto (`data/secret`, 0600) | session-signing key |
+| `NOTESY_DB` | `data/notesy.db` | SQLite path (`:memory:` for throwaway) |
+| `NOTESY_SECURE_COOKIES` | off | set `1` behind HTTPS |
 
 ## Scripts
 
@@ -32,6 +80,21 @@ Open http://localhost:3717 and log in. For phone access with a real cert
 | `npm run dev` | tsc watch + server watch |
 | `npm start` | run compiled server (build first) |
 | `npm test` | run compiled tests in `dist/test/` |
+| `npm run add-user -- <name>` | create account / `--reset-password` |
+
+## Troubleshooting
+
+- **Writes fail with 500 / "attempt to write a readonly database"** — the
+  server user can't write `data/notesy.db` (file ownership, e.g. after
+  restoring a backup as another user). `chown` the files to the server user,
+  or move them aside so fresh ones are created.
+- **Port in use** — change `NOTESY_PORT`.
+- **"too many failed attempts" (429)** — progressive lockout after 3 failed
+  logins; wait ~5 minutes (each further miss extends it). Successful logins
+  reset the counter.
+- **Forgot a password** — `npm run add-user -- <username> --reset-password`.
+- **Install button never appears** — the page must be served over HTTPS
+  (or localhost) and loaded online at least once before the prompt fires.
 
 ## Layout
 
@@ -39,7 +102,8 @@ Open http://localhost:3717 and log in. For phone access with a real cert
 src/server/   Hono API + node:sqlite persistence (db.ts is the only DB module)
 src/client/   vanilla TS SPA (compiled to dist/src/client, served at /assets)
 src/shared/   types only — never runtime values (import type across the boundary)
-public/       index.html, styles.css, (batch 5: manifest, sw.js, icons)
+public/       index.html, styles.css, manifest.webmanifest, sw.js, icons/
+scripts/      dev loop + deterministic PNG icon generator
 test/         node:test API contract tests
 data/         SQLite DB + secret (gitignored)
 ```

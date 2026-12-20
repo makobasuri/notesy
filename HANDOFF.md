@@ -1,6 +1,17 @@
 # Notesy — HANDOFF
 
-**Current state:** Batch 5 (PWA + offline basics) complete (2026-12-20):
+**Current state:** Batch 6 (hardening + docs) complete (2026-12-20), tagged
+`v0.1.0`. The security checklist pass (§5 below) found the two transport
+promises that were documented but NOT enforced — fixed + pinned by tests:
+JSON routes now require `content-type: application/json` (mismatch → the
+existing 400 path; body-less logout unaffected) and bodies over 64 KB get
+413 via hono's `bodyLimit` (content-length AND chunked-safe). README
+rewritten to reality (quickstart, PWA install, Tailscale HTTPS, backup,
+troubleshooting); `.env.example` finalized. **Gate G2 PASSED 2026-12-20** —
+user tested the installed PWA on a real Android device over `tailscale
+serve` ("everything seems to be working fine"). 28 tests green.
+
+Batch 5 (PWA + offline basics) complete (2026-12-20):
 `public/manifest.webmanifest` + `public/sw.js` (precache app shell; every
 same-origin GET is network-first with a last-known-cache fallback, so the app
 opens offline with the latest data; mutations and the SSE stream are never
@@ -20,8 +31,8 @@ two-user curl SSE smoke; the delete-permission question was resolved by user
 decision 2026-12-20 and is pinned by a test). B2 + UI design notes done
 earlier; logo finalised by the user (small-caps "n" + smiley-with-pen as the
 "O", commit c38db49).
-**Next:** G2 — user gate on a real Android device (checklist below), then B6
-(hardening + docs + tag `v0.1.0`).
+**Next:** G3 — final acceptance: reviewer pass + user walkthrough of the
+README from a clean clone. All PLAN §10 batches are complete.
 
 ## Read first
 
@@ -38,7 +49,7 @@ npm run check     # gate: typecheck + build + tests — must exit 0
 npm run dev       # dev loop (tsc watch + server watch) → http://localhost:3717
 ```
 
-## What exists (B1 – B5)
+## What exists (B1 – B6)
 
 - `src/server/db.ts` — schema + all queries (users, docs with `owner_id` +
   `private`, items, meta; visibility-aware `listDocs` with `ownerName`). Only
@@ -51,7 +62,9 @@ npm run dev       # dev loop (tsc watch + server watch) → http://localhost:371
   hub?, sseHeartbeatMs?, publicDir?, clientDir?})`: public health + login,
   session gate on all other `/api/*`, docs/items CRUD with
   404-for-inaccessible visibility, owner-only privacy toggle (403
-  otherwise), CSP + nosniff headers, `GET /api/events` SSE stream with a
+  otherwise), CSP + nosniff headers, 64 KB body cap (hono `bodyLimit` → 413)
+  and `content-type: application/json` required on JSON routes (PLAN
+  §5.5/§5.6, pinned by tests), `GET /api/events` SSE stream with a
   publish after every mutation.
 - `src/server/events.ts` — in-process pub/sub hub; subscribers carry a
   `canSee(docId)` filter (private docs → owner only).
@@ -76,16 +89,37 @@ npm run dev       # dev loop (tsc watch + server watch) → http://localhost:371
 - `scripts/gen-icons.mjs` — deterministic dependency-free PNG icon generator
   (run `node scripts/gen-icons.mjs` after changing the glyph; output is
   committed). `scripts/dev.mjs` — dev loop.
-- `test/api.test.ts` (7) + `test/auth.test.ts` (14) + `test/sse.test.ts`
+- `test/api.test.ts` (10) + `test/auth.test.ts` (14) + `test/sse.test.ts`
   (4) — via `app.request()` on an in-memory DB; lockout tests use an
   injectable clock, SSE tests an injected 40 ms heartbeat (no long sleeps).
 - `.env.example`, README, PLAN.md, this file.
 
-## Not built yet (see PLAN.md §10 for details)
+## Not built yet
 
-- B6 hardening/docs/tag: README (install, `npm run add-user`, tailscale serve
-  HTTPS section, backup = copy `data/`, troubleshooting), security checklist
-  pass, `.env.example` finalize, git tag `v0.1.0`.
+Nothing — all PLAN §10 batches are complete. G3 is the final acceptance
+gate (reviewer + user README walkthrough), not a build batch.
+
+## Security checklist pass (B6, 2026-12-20)
+
+PLAN §5 audited item-by-item against the code:
+
+- §5.1 accounts CLI + scrypt (N=16384/r=8/p=1) ✓ · §5.2 session cookie
+  (timingSafeEqual, HttpOnly/SameSite=Lax/Path/maxAge, +Secure via
+  NOTESY_SECURE_COOKIES, 7 d sliding) ✓ · §5.3 404-never-403 visibility +
+  owner-only private toggle + delete=access rule ✓ (pinned by tests, G1) ·
+  §5.4 progressive lockout (429 from failure #4) ✓ · §5.7 textContent-only
+  rendering ✓ (only `innerHTML` hit in the tree is a comment) · §5.8
+  transport now documented in the README.
+- §5.5 content-type requirement: **was documented but not enforced** →
+  fixed in B6: `readJsonBody` rejects non-`application/json` (params like
+  `charset=utf-8` allowed) → existing 400 path. Pinned by test.
+- §5.6 body cap ~64 KB: **was missing** → fixed in B6: hono `bodyLimit`
+  middleware on `/api/*` → 413 JSON; handles chunked bodies too (re-feeds
+  the buffered stream). Pinned by test.
+- Accepted caveats (documented, not fixed): known-username lockout DoS
+  (tailnet-limited, §5.4); offline note-body conflicts resolve to the
+  replayed write (P6 best-effort); outbox bodies sit in localStorage under
+  the same same-device trust model as the session cookie (P6).
 
 ## Conventions (hard rules)
 
@@ -132,6 +166,13 @@ edit a note in tab A while typing in tab B → B keeps focus + text across the
 resync rebuild. Offline (devtools → Network offline): add an item → temp row
 reverts + error toast; back online → the real item appears. Error paths
 (e.g. mutating a doc another user deleted) surface as toasts.
+→ **Covered by the user's 2026-12-20 device test** ("everything seems to be
+working fine") — no outstanding complaints.
+
+**G2 (user gate — real Android device): PASSED 2026-12-20.** User installed
+the PWA over `tailscale serve` and reported "i just tried everything, its
+great" (install, offline queue/replay, multi-device). Checklist kept for
+reference:
 
 **After B5 (PWA — user gate G2, real Android device):**
 - Install: Android Chrome over HTTPS (`tailscale serve 3717` → `*.ts.net`

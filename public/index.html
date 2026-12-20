@@ -7,7 +7,7 @@
   <meta name="color-scheme" content="dark">
   <title>Notesy</title>
   <link rel="stylesheet" href="/styles.css">
-  <!-- PWA manifest + SW registration added in batch 5 -->
+  <link rel="manifest" href="/manifest.webmanifest">
   <script type="module" src="/assets/main.js"></script>
 </head>
 <body>
@@ -24,6 +24,7 @@
       </g>
     </svg>tesy</h1>
     <span id="conn" class="conn" role="status" aria-live="polite"></span>
+    <div id="install-slot" class="install-slot"></div>
     <div id="user-area" class="user-area"></div>
   </header>
   <main id="app" class="app"></main>

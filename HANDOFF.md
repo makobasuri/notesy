@@ -1,23 +1,27 @@
 # Notesy — HANDOFF
 
-**Current state:** Batch 4 (client completion) complete (2026-12-20):
-optimistic checklist adds with reconciliation (module-level pending map, so
-temp rows survive resync rebuilds; errors revert + toast), toasts replace the
-topbar status line, autosave indicator on the title row, checklist UX
-(progress row + bar, "clear done", empty state, 48 px rows / 44 px tap
-targets, sticky bottom add-row), safe-area insets, and resync re-renders now
-preserve focus + text (no disruptive rebuilds). Doc cards show the author
-("by <user>" — additive `DocSummary.ownerName`, JOIN in listDocs, pinned by
-a test). Install button stays in B5 (§10/§8 — `beforeinstallprompt` needs
-the manifest + SW). 25 tests green. Earlier: Batch 3 (realtime SSE: `GET
-/api/events` + heartbeat, in-process pub/sub hub with per-subscriber
-visibility filtering, client indicator) and gate G1 PASSED 2026-12-20
-(evidence: `npm run check` 24/24 + two-user curl SSE smoke; the
-delete-permission question was resolved by user decision 2026-12-20 and is
-now pinned by a test). B2 + UI design notes done earlier; logo finalised by
-the user (small-caps "n" + smiley-with-pen as the "O", commit c38db49).
-**Next:** B5 — PWA + offline basics (manifest, icons, service worker, install
-button, offline outbox) per PLAN §8/§10.
+**Current state:** Batch 5 (PWA + offline basics) complete (2026-12-20):
+`public/manifest.webmanifest` + `public/sw.js` (precache app shell; every
+same-origin GET is network-first with a last-known-cache fallback, so the app
+opens offline with the latest data; mutations and the SSE stream are never
+cached), install button (`beforeinstallprompt` → topbar "Install", hidden
+until the prompt fires), offline indicator with queue count ("○ offline · n
+queued"), and the offline outbox (`src/client/outbox.ts`: localStorage FIFO,
+replayed on `online` / SSE reconnect; 4xx entries dropped with a notice,
+network errors + 5xx kept for retry). Every mutation call site queues via
+`queueIfOffline`; optimistic-add temp rows reconcile on the post-replay
+resync. Icons: `scripts/gen-icons.mjs` — dependency-free deterministic PNG
+writer (note + checkmark glyph in the logo palette), committed output in
+`public/icons/` (192 / 512 / maskable-512; user-swappable per P8 — the
+smiley+pen logo is a drop-in replacement if wanted). 25 tests green — no new
+automated tests (PLAN §9: UI/PWA stay manual). Earlier: Batch 4 (client
+completion), gate G1 PASSED 2026-12-20 (evidence: `npm run check` 24/24 +
+two-user curl SSE smoke; the delete-permission question was resolved by user
+decision 2026-12-20 and is pinned by a test). B2 + UI design notes done
+earlier; logo finalised by the user (small-caps "n" + smiley-with-pen as the
+"O", commit c38db49).
+**Next:** G2 — user gate on a real Android device (checklist below), then B6
+(hardening + docs + tag `v0.1.0`).
 
 ## Read first
 
@@ -34,7 +38,7 @@ npm run check     # gate: typecheck + build + tests — must exit 0
 npm run dev       # dev loop (tsc watch + server watch) → http://localhost:3717
 ```
 
-## What exists (B1 – B4)
+## What exists (B1 – B5)
 
 - `src/server/db.ts` — schema + all queries (users, docs with `owner_id` +
   `private`, items, meta; visibility-aware `listDocs` with `ownerName`). Only
@@ -56,15 +60,22 @@ npm run dev       # dev loop (tsc watch + server watch) → http://localhost:371
 - `src/scripts/add-user.ts` — `npm run add-user -- <name> [--reset-password]`;
   hidden password prompt (piped input works; hand-rolled byte prompt because
   readline's question() races on piped multi-line input).
-- `src/client/{api,main,sse}.ts` — login screen, topbar username + logout,
-  private toggle (owner only), 🔒 badge, connection indicator; hash router,
-  list view with author badges, note editor with debounced autosave +
-  indicator, checklist with optimistic adds (reconciled on refetch), progress
-  row, clear-done, sticky add-row, empty states; toasts for transient
-  messages; SSE events refetch the current view with focus/selection
-  preserved (doc.delete on the open doc → back to list).
+- `src/client/{api,main,sse,outbox}.ts` — login screen, topbar username +
+  logout, private toggle (owner only), 🔒 badge, connection indicator
+  (offline state wins, shows queue count); hash router, list view with author
+  badges, note editor with debounced autosave + indicator, checklist with
+  optimistic adds (reconciled on refetch), progress row, clear-done, sticky
+  add-row, empty states; toasts for transient messages; SSE events refetch
+  the current view with focus/selection preserved (doc.delete on the open
+  doc → back to list). `outbox.ts`: offline mutation queue (localStorage
+  FIFO; replay drops 4xx, keeps entries on network error / 5xx). PWA wiring
+  in `main.ts`: SW registration, install button, online/offline listeners.
 - `public/{index.html,styles.css}` — dark theme, design tokens in `:root`,
-  login/session/private-toggle styles.
+  login/session/private-toggle styles. Plus `public/manifest.webmanifest`,
+  `public/sw.js`, `public/icons/*` (B5).
+- `scripts/gen-icons.mjs` — deterministic dependency-free PNG icon generator
+  (run `node scripts/gen-icons.mjs` after changing the glyph; output is
+  committed). `scripts/dev.mjs` — dev loop.
 - `test/api.test.ts` (7) + `test/auth.test.ts` (14) + `test/sse.test.ts`
   (4) — via `app.request()` on an in-memory DB; lockout tests use an
   injectable clock, SSE tests an injected 40 ms heartbeat (no long sleeps).
@@ -72,7 +83,9 @@ npm run dev       # dev loop (tsc watch + server watch) → http://localhost:371
 
 ## Not built yet (see PLAN.md §10 for details)
 
-- B5 PWA install + offline outbox + icons · B6 hardening/docs/tag.
+- B6 hardening/docs/tag: README (install, `npm run add-user`, tailscale serve
+  HTTPS section, backup = copy `data/`, troubleshooting), security checklist
+  pass, `.env.example` finalize, git tag `v0.1.0`.
 
 ## Conventions (hard rules)
 
@@ -120,5 +133,21 @@ resync rebuild. Offline (devtools → Network offline): add an item → temp row
 reverts + error toast; back online → the real item appears. Error paths
 (e.g. mutating a doc another user deleted) surface as toasts.
 
-**After B5 (PWA):** Android Chrome → menu → "Install app"; launch standalone;
-airplane-mode test: shell + last data load, offline adds queue and sync.
+**After B5 (PWA — user gate G2, real Android device):**
+- Install: Android Chrome over HTTPS (`tailscale serve 3717` → `*.ts.net`
+  cert, PLAN §8; localhost counts too) → topbar "Install" button (or Chrome
+  menu → "Install app"); launches standalone. First online load is required
+  (the SW precaches the shell then).
+- Home-screen icon: generated note+checkmark glyph. Prefer the smiley+pen
+  logo? Swap `public/icons/*.png` freely (P8) — or ask to extend
+  `scripts/gen-icons.mjs` to rasterise it.
+- Airplane mode: app opens with shell + last-known data; indicator shows
+  "○ offline · n queued"; edits queue per action (item adds keep their temp
+  rows, saves show "Will sync"); back online → "Synced n offline changes",
+  temp rows reconcile to real items, queued deletes/toggles apply.
+- G2 core test: two devices shopping the same list concurrently, one
+  offline, both come back online → consistent state, no duplicates.
+- Known best-effort limits (PLAN §7/P6, documented not fixed): queueing keys
+  off `navigator.onLine` (airplane mode is the reliable path); offline
+  deletes keep the row visible until replay+resync; note-body conflicts
+  resolve to the replayed write.

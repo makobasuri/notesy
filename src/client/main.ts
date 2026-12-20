@@ -2,12 +2,15 @@
  * Notesy client (PLAN §6/§7). Batch 4 completes the UI: optimistic item adds
  * with reconciliation, toasts, autosave indicator, checklist UX (progress
  * row, clear-done, sticky add row, 44 px tap targets), safe-area insets, and
- * resync re-renders that preserve focus/selection. User data renders via
- * textContent only — NEVER innerHTML.
+ * resync re-renders that preserve focus/selection. Batch 5 adds the PWA
+ * layer (PLAN §8): service worker + manifest, install button, and an offline
+ * outbox that queues mutations and replays them on reconnect. User data
+ * renders via textContent only — NEVER innerHTML.
  */
 import { api } from './api.js';
 import { connectEvents, type EventStream } from './sse.js';
-import type { Doc, Item, DocSummary, User } from '../shared/types.js';
+import { enqueueOutbox, flushOutbox, outboxCount } from './outbox.js';
+import type { CreateDocBody, Doc, Item, DocSummary, User } from '../shared/types.js';
 
 const appRoot = document.querySelector<HTMLElement>('#app')!;
 const toastsEl = document.querySelector<HTMLElement>('#toasts')!;
@@ -84,6 +87,22 @@ const toast = (message: string, tone: 'error' | 'info' = 'info'): void => {
 const reportError = (action: string, err: unknown): void =>
   toast(`${action} failed: ${(err as Error).message}`, 'error');
 
+/**
+ * Offline gate (B5, PLAN §7): queue the mutation instead of sending when the
+ * browser is offline; returns true when it was queued. navigator.onLine is
+ * the best-effort signal (P6) — the airplane-mode device test is this path.
+ */
+const queueIfOffline = (
+  method: 'POST' | 'PATCH' | 'DELETE',
+  path: string,
+  body: unknown | null,
+): boolean => {
+  if (navigator.onLine) return false;
+  enqueueOutbox(method, path, body);
+  renderConn();
+  return true;
+};
+
 // --- resync focus preservation (B4) -----------------------------------------
 
 interface FieldSnapshot {
@@ -122,10 +141,11 @@ const restoreFocus = (snapshot: FieldSnapshot | null): void => {
 };
 
 /** Autosave indicator (B4): queried live so view rebuilds don't strand it. */
-const setSaveIndicator = (state: 'saving' | 'saved'): void => {
+const setSaveIndicator = (state: 'saving' | 'saved' | 'queued'): void => {
   const el = appRoot.querySelector<HTMLElement>('.save-indicator');
   if (!el) return;
-  el.textContent = state === 'saving' ? 'Saving…' : 'Saved ✓';
+  el.textContent =
+    state === 'saving' ? 'Saving…' : state === 'saved' ? 'Saved ✓' : 'Will sync';
   el.dataset.state = state;
   if (state === 'saved') {
     window.setTimeout(() => {
@@ -139,6 +159,12 @@ const setSaveIndicator = (state: 'saving' | 'saved'): void => {
 
 /** Shared autosave path for title/content (PLAN §6): indicator + error toast. */
 const saveDocField = (docId: string, field: 'title' | 'content', value: string): void => {
+  if (
+    queueIfOffline('PATCH', `/api/docs/${encodeURIComponent(docId)}`, { [field]: value })
+  ) {
+    setSaveIndicator('queued'); // replays on reconnect; indicator shows until then
+    return;
+  }
   setSaveIndicator('saving');
   void api
     .updateDoc(docId, { [field]: value })
@@ -188,8 +214,15 @@ const newDocToolbar = (): HTMLElement => {
     const buttonId = (ev.target as HTMLElement).id;
     const kind = buttonId === 'new-note' ? 'note' : buttonId === 'new-checklist' ? 'checklist' : null;
     if (!kind) return;
+    // explicit type: an un-annotated literal would widen `kind` back to string
+    const body: CreateDocBody = { kind, title: kind === 'note' ? 'Untitled note' : 'Shopping' };
+    if (queueIfOffline('POST', '/api/docs', body)) {
+      // no server id offline — the doc appears after the outbox replays
+      toast(`${kind === 'note' ? 'Note' : 'Checklist'} queued — syncs when online`);
+      return;
+    }
     void api
-      .createDoc({ kind, title: kind === 'note' ? 'Untitled note' : 'Shopping' })
+      .createDoc(body)
       .then((doc) => {
         location.hash = `#/doc/${doc.id}`;
       })
@@ -229,6 +262,10 @@ const docCard = (doc: DocSummary): HTMLElement => {
   card.querySelector('.btn-delete')?.addEventListener('click', (ev) => {
     ev.stopPropagation();
     if (!confirm('Delete this document?')) return;
+    if (queueIfOffline('DELETE', `/api/docs/${encodeURIComponent(doc.id)}`, null)) {
+      toast('Delete queued — syncs when online'); // card clears on the post-replay resync
+      return;
+    }
     void api.deleteDoc(doc.id).then(render).catch((err) => reportError('Delete', err));
   });
   return card;
@@ -270,6 +307,13 @@ const privateToggle = (doc: Doc): HTMLElement | null => {
   checkbox.checked = doc.private;
   checkbox.addEventListener('change', () => {
     // The checkbox state itself is the feedback; errors revert it.
+    if (
+      queueIfOffline('PATCH', `/api/docs/${encodeURIComponent(doc.id)}`, {
+        private: checkbox.checked,
+      })
+    ) {
+      return;
+    }
     void api
       .updateDoc(doc.id, { private: checkbox.checked })
       .catch((err) => {
@@ -346,6 +390,16 @@ const checklistView = async (doc: Doc): Promise<HTMLElement> => {
     const done = items.filter((item) => item.done);
     if (done.length === 0) return;
     if (!confirm(`Clear ${done.length} done item${done.length === 1 ? '' : 's'}?`)) return;
+    if (!navigator.onLine) {
+      done.forEach((item) =>
+        enqueueOutbox('DELETE', `/api/items/${encodeURIComponent(item.id)}`, null),
+      );
+      renderConn();
+      toast(
+        `${done.length} delete${done.length === 1 ? '' : 's'} queued — syncs when online`,
+      );
+      return;
+    }
     void Promise.allSettled(done.map((item) => api.deleteItem(item.id))).then((results) => {
       const failures = results.flatMap((result) =>
         result.status === 'rejected' ? [result.reason] : [],
@@ -396,6 +450,9 @@ const checklistView = async (doc: Doc): Promise<HTMLElement> => {
     pendingAdds.set(doc.id, docPending);
     docPending.set(tempId, text);
     renderItems();
+    if (queueIfOffline('POST', `/api/docs/${encodeURIComponent(doc.id)}/items`, { text })) {
+      return; // temp row stays in pendingAdds; the post-flush resync replaces it
+    }
     void api
       .createItem(doc.id, text)
       .then(() => {
@@ -434,6 +491,9 @@ const itemRow = (item: Item): HTMLElement => {
   checkbox.addEventListener('change', () => {
     const done = checkbox.checked;
     label.classList.toggle('done', done); // optimistic; reverted on error
+    if (queueIfOffline('PATCH', `/api/items/${encodeURIComponent(item.id)}`, { done })) {
+      return; // the flipped state stays until the replay + resync confirms it
+    }
     void api
       .updateItem(item.id, { done })
       .then(() => resync())
@@ -444,6 +504,10 @@ const itemRow = (item: Item): HTMLElement => {
       });
   });
   row.querySelector('.btn-delete')?.addEventListener('click', () => {
+    if (queueIfOffline('DELETE', `/api/items/${encodeURIComponent(item.id)}`, null)) {
+      toast('Delete queued — syncs when online'); // row clears on the post-replay resync
+      return;
+    }
     void api
       .deleteItem(item.id)
       .then(() => resync())
@@ -452,14 +516,53 @@ const itemRow = (item: Item): HTMLElement => {
   return row;
 };
 
+// --- offline outbox (B5) ------------------------------------------------------
+
+let flushing = false;
+
+/**
+ * Replay the outbox when connectivity returns ('online' event, SSE reconnect).
+ * Entries enqueued during the flush are picked up by the same pass (the
+ * outbox re-reads storage each step); a broken network just leaves them queued.
+ */
+const flushQueued = async (): Promise<void> => {
+  if (flushing || !navigator.onLine || outboxCount() === 0) return;
+  flushing = true;
+  try {
+    const { synced, dropped } = await flushOutbox();
+    if (dropped.length > 0) {
+      reportError('Sync offline changes', new Error(dropped.join('; ')));
+    }
+    if (synced > 0 || dropped.length > 0) {
+      // server state is now authoritative for everything we queued — temp rows
+      // from offline adds get replaced by the resync below
+      pendingAdds.clear();
+      if (synced > 0) toast(`Synced ${synced} offline change${synced === 1 ? '' : 's'}`);
+      resync();
+    }
+  } finally {
+    flushing = false;
+    renderConn();
+  }
+};
+
 // --- realtime (B3) ---------------------------------------------------------
 
 type ConnState = 'off' | 'live' | 'down';
 
-const renderConn = (state: ConnState): void => {
+let connState: ConnState = 'off';
+
+/** Topbar indicator; offline wins over the SSE state and shows the queue count. */
+const renderConn = (): void => {
+  if (!navigator.onLine) {
+    const queued = outboxCount();
+    connEl.textContent = `○ offline${queued > 0 ? ` · ${queued} queued` : ''}`;
+    connEl.className = 'conn conn-offline';
+    return;
+  }
   connEl.textContent =
-    state === 'live' ? '● live' : state === 'down' ? '○ reconnecting…' : '';
-  connEl.className = state === 'off' ? 'conn' : `conn conn-${state}`;
+    connState === 'live' ? '● live' : connState === 'down' ? '○ reconnecting…' : '';
+  connEl.className = connState === 'off' ? 'conn' : `conn conn-${connState}`;
 };
 
 /** Coalesce bursts of server events into one refetch of the current view. */
@@ -480,7 +583,11 @@ const startEvents = (): void => {
       }
       resync();
     },
-    onConnectionChange: (connected) => renderConn(connected ? 'live' : 'down'),
+    onConnectionChange: (connected) => {
+      connState = connected ? 'live' : 'down';
+      renderConn();
+      if (connected) void flushQueued(); // server reachable again — replay the outbox
+    },
     onResync: resync,
   });
 };
@@ -526,7 +633,8 @@ const renderUserArea = (): void => {
         eventStream?.close();
         eventStream = null;
         pendingAdds.clear();
-        renderConn('off');
+        connState = 'off';
+        renderConn();
         renderUserArea();
         location.hash = '#/';
         void render();
@@ -605,6 +713,7 @@ const boot = async (): Promise<void> => {
     currentUser = null;
   }
   renderUserArea();
+  renderConn();
   if (currentUser) {
     startEvents();
     void render();
@@ -613,5 +722,54 @@ const boot = async (): Promise<void> => {
   }
 };
 
+// --- PWA install + service worker (B5) ----------------------------------------
+
+/** Chrome's BeforeInstallPromptEvent (not in lib.dom). */
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+}
+
+let deferredInstall: BeforeInstallPromptEvent | null = null;
+const installSlot = document.querySelector<HTMLElement>('#install-slot')!;
+
+const renderInstall = (): void => {
+  installSlot.replaceChildren();
+  if (!deferredInstall) return;
+  const button = element(
+    'button',
+    { class: 'btn btn-ghost btn-install', title: 'Install Notesy on this device' },
+    'Install',
+  );
+  button.addEventListener('click', () => {
+    void deferredInstall?.prompt();
+  });
+  installSlot.append(button);
+};
+
+window.addEventListener('beforeinstallprompt', (ev) => {
+  ev.preventDefault(); // we choose when to prompt — no surprise popups
+  deferredInstall = ev as BeforeInstallPromptEvent;
+  renderInstall();
+});
+
+window.addEventListener('appinstalled', () => {
+  deferredInstall = null;
+  renderInstall();
+  toast('Notesy installed');
+});
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker
+      .register('/sw.js')
+      .catch((err) => console.warn('SW registration failed:', err));
+  });
+}
+
 window.addEventListener('hashchange', () => void render());
+window.addEventListener('online', () => {
+  renderConn();
+  void flushQueued();
+});
+window.addEventListener('offline', () => renderConn());
 void boot();

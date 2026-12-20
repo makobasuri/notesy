@@ -35,20 +35,28 @@ html, body {
 }
 
 .logo {
-  display: flex;
-  align-items: center;
   margin: 0;
-  font-size: 1.35rem;
+  font-size: 2rem;
   font-weight: 700;
-  letter-spacing: 0.02em;
   background: linear-gradient(90deg, var(--accent), var(--accent-2));
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
+  /* the smiley flows inline as the word's "o"; tracking spaces the word out */
+  letter-spacing: 3px;
+}
+
+.logo-n {
+  font-variant: small-caps;
 }
 
 .logo-mark {
-  margin-right: 8px;
+  /* face seats on the baseline like the "o" it replaces; the pen tip dips
+     ~3px below the line like a descender; margin keeps the pen clear of "tesy" */
+  margin-right: 3px;
+  margin-left: 1px;
+  vertical-align: -3.5px;
+  transform: scale(1.4);
 }
 
 .status {

@@ -46,6 +46,17 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+// Logout clears every cache: authenticated GETs (/api/me, /api/docs …) are
+// cached here, so on a shared device the next user would otherwise be served
+// the previous user's data offline. Best-effort — the client posts
+// { type: 'logout' } after a successful logout; no UI feedback.
+self.addEventListener('message', (event) => {
+  if (event.data?.type !== 'logout') return;
+  event.waitUntil(
+    caches.keys().then((keys) => Promise.all(keys.map((key) => caches.delete(key)))),
+  );
+});
+
 const offlineJson = () =>
   new Response(JSON.stringify({ error: 'offline' }), {
     status: 503,

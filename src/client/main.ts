@@ -480,7 +480,8 @@ const itemRow = (item: Item): HTMLElement => {
     { class: item.done ? 'item-text done' : 'item-text' },
     item.text,
   );
-  // The label wraps the checkbox so the whole 44 px zone is the tap target.
+  // The <label> wraps only the checkbox cell: that 44 px cell is the tap
+  // target — tapping the text does not toggle the item.
   const row = element(
     'li',
     { class: 'item', 'data-id': item.id },
@@ -529,7 +530,10 @@ const flushQueued = async (): Promise<void> => {
   if (flushing || !navigator.onLine || outboxCount() === 0) return;
   flushing = true;
   try {
-    const { synced, dropped } = await flushOutbox();
+    const { synced, dropped, relogin } = await flushOutbox();
+    if (relogin) {
+      toast('Session expired — log in again to sync', 'error');
+    }
     if (dropped.length > 0) {
       reportError('Sync offline changes', new Error(dropped.join('; ')));
     }
@@ -552,6 +556,12 @@ type ConnState = 'off' | 'live' | 'down';
 
 let connState: ConnState = 'off';
 
+/** 'down' since this time (epoch ms), 0 when not down — drives the reload hint. */
+let downSince = 0;
+
+/** After this long in 'down', the indicator hints at a reload (TASK 4). */
+const RECONNECT_HINT_MS = 30_000;
+
 /** Topbar indicator; offline wins over the SSE state and shows the queue count. */
 const renderConn = (): void => {
   if (!navigator.onLine) {
@@ -561,7 +571,10 @@ const renderConn = (): void => {
     return;
   }
   connEl.textContent =
-    connState === 'live' ? '● live' : connState === 'down' ? '○ reconnecting…' : '';
+    connState === 'live' ? '● live'
+    : connState === 'down'
+      ? `○ reconnecting…${Date.now() - downSince >= RECONNECT_HINT_MS ? ' — reload if this persists' : ''}`
+      : '';
   connEl.className = connState === 'off' ? 'conn' : `conn conn-${connState}`;
 };
 
@@ -585,7 +598,17 @@ const startEvents = (): void => {
     },
     onConnectionChange: (connected) => {
       connState = connected ? 'live' : 'down';
+      downSince = connected ? 0 : Date.now();
       renderConn();
+      // TASK 4 (post-B6 review, option a): EventSource does NOT auto-reconnect
+      // after a non-200 (e.g. session expiry), so 'down' can stick forever.
+      // Re-render after 30 s so the indicator grows a "reload if this
+      // persists" hint — no 401 detection needed.
+      if (!connected) {
+        window.setTimeout(() => {
+          if (connState === 'down') renderConn();
+        }, RECONNECT_HINT_MS);
+      }
       if (connected) void flushQueued(); // server reachable again — replay the outbox
     },
     onResync: resync,
@@ -633,6 +656,11 @@ const renderUserArea = (): void => {
         eventStream?.close();
         eventStream = null;
         pendingAdds.clear();
+        // Clear the SW's cached API data so the next user on a shared device
+        // is not served the previous user's data offline (best-effort).
+        void navigator.serviceWorker?.ready
+          .then((reg) => reg.active?.postMessage({ type: 'logout' }))
+          .catch(() => {});
         connState = 'off';
         renderConn();
         renderUserArea();

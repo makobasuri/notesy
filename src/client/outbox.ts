@@ -19,6 +19,9 @@ export interface OutboxEntry {
 
 const KEY = 'notesy.outbox.v1';
 
+/** Belt-and-braces bound on entries processed per flush call. */
+const MAX_ENTRIES_PER_FLUSH = 200;
+
 const read = (): OutboxEntry[] => {
   try {
     const raw = localStorage.getItem(KEY);
@@ -30,11 +33,13 @@ const read = (): OutboxEntry[] => {
   }
 };
 
-const write = (entries: OutboxEntry[]): void => {
+/** Persists the queue; false when the write failed (e.g. quota exceeded). */
+const write = (entries: OutboxEntry[]): boolean => {
   try {
     localStorage.setItem(KEY, JSON.stringify(entries));
+    return true;
   } catch {
-    /* storage full/unavailable — the outbox is best-effort */
+    return false; // storage full/unavailable — the caller decides what to do
   }
 };
 
@@ -53,26 +58,39 @@ export const enqueueOutbox = (
   ]);
 };
 
-const drop = (id: string): void =>
+/** Removes an entry; false when the removal could not be persisted (entry stays queued). */
+const drop = (id: string): boolean =>
   write(read().filter((entry) => entry.id !== id));
 
 export interface FlushResult {
   synced: number;
   /** Human-readable reasons for entries the server rejected (4xx). */
   dropped: string[];
+  /** true when the server answered 401 mid-flush: the session expired, the rest of the queue stays. */
+  relogin: boolean;
 }
 
 /**
- * Replay queued mutations in order. Stops on network failure or 5xx (entries
- * stay queued for the next trigger — never lose a write); entries the server
- * rejects with 4xx are dropped (e.g. the doc was deleted while offline).
+ * Replay queued mutations in order. Stops on network failure, 5xx, or 401 —
+ * entries stay queued for the next trigger (never lose a write). A 401 also
+ * sets `relogin`: the session expired, so replaying further would only keep
+ * failing — the client should ask for a re-login. Entries the server rejects
+ * with a 4xx other than 401 are dropped (e.g. the doc was deleted while
+ * offline). A drop that cannot be persisted (storage quota) also stops the
+ * flush — otherwise the same entry would be re-read and re-fetched forever.
  * Re-reads storage each step, so mutations enqueued during a flush are picked
- * up by the same pass.
+ * up by the same pass. Processes at most MAX_ENTRIES_PER_FLUSH entries per call.
  */
 export const flushOutbox = async (): Promise<FlushResult> => {
-  const result: FlushResult = { synced: 0, dropped: [] };
-  for (let entries = read(); entries.length > 0; entries = read()) {
+  const result: FlushResult = { synced: 0, dropped: [], relogin: false };
+  let processed = 0;
+  for (
+    let entries = read();
+    entries.length > 0 && processed < MAX_ENTRIES_PER_FLUSH;
+    entries = read()
+  ) {
     const entry = entries[0];
+    processed += 1;
     let response: Response;
     try {
       response = await fetch(entry.path, {
@@ -84,11 +102,15 @@ export const flushOutbox = async (): Promise<FlushResult> => {
       break; // still offline — keep the rest for the next trigger
     }
     if (response.status >= 500) break; // server unhappy — retry later
+    if (response.status === 401) {
+      result.relogin = true; // session expired — stop; entries stay queued
+      break;
+    }
     if (response.ok) {
-      drop(entry.id);
+      if (!drop(entry.id)) break; // removal not persisted — stop, entry stays queued
       result.synced += 1;
     } else {
-      drop(entry.id);
+      if (!drop(entry.id)) break; // removal not persisted — stop, entry stays queued
       result.dropped.push(`${entry.method} ${entry.path} → ${response.status}`);
     }
   }

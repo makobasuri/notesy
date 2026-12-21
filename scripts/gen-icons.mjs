@@ -1,14 +1,17 @@
 /**
  * Notesy PWA icon generator.
  *
- * Rasterizes scripts/logo.svg — the smiley-with-pen mark shown in index.html —
- * into the PWA icons in public/icons/. The logo has no background rectangle,
- * so every icon is exported with a transparent background.
+ * Rasterizes scripts/logo.svg — the smiley-with-pen mark — into the PWA icons
+ * in public/icons/. logo.svg is the icon variant: its face circle carries the
+ * pen's #0d1017 outline so the mark stays legible on a transparent background.
+ * The in-app logo in index.html is the same mark WITHOUT that circle outline —
+ * the two intentionally differ. There is no background rectangle, so every
+ * icon is exported with a transparent background.
  *
  * Requires `rsvg-convert` (librsvg) on PATH. The logo is framed in two square
  * viewBoxes, both centered on its content bounding box:
- *   - regular icons: viewBox "-2.175 -4.45 44 44" → ~81% fill
- *   - maskable icon: viewBox "-7.175 -9.45 54 54" → ~66% fill, the
+ *   - regular icons: viewBox "-2.6 -4.45 44 44" → ~83% fill
+ *   - maskable icon: viewBox "-7.6 -9.45 54 54" → ~68% fill, the
  *     conservative adaptive-icon safe zone.
  *
  * Edit scripts/logo.svg and re-run (`node scripts/gen-icons.mjs`) to change the
@@ -29,9 +32,9 @@ const reframe = (svg, viewBox) =>
   svg.replace(/viewBox="[^"]*"/, `viewBox="${viewBox}"`);
 
 const TARGETS = [
-  { name: 'icon-192', size: 192, viewBox: '-2.175 -4.45 44 44' },
-  { name: 'icon-512', size: 512, viewBox: '-2.175 -4.45 44 44' },
-  { name: 'maskable-512', size: 512, viewBox: '-7.175 -9.45 54 54' },
+  { name: 'icon-192', size: 192, viewBox: '-2.6 -4.45 44 44' },
+  { name: 'icon-512', size: 512, viewBox: '-2.6 -4.45 44 44' },
+  { name: 'maskable-512', size: 512, viewBox: '-7.6 -9.45 54 54' },
 ];
 
 mkdirSync(outDir, { recursive: true });

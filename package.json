@@ -14,6 +14,8 @@
     "check": "npm run typecheck && npm run build && npm run test",
     "dev": "node scripts/dev.mjs",
     "add-user": "node dist/src/scripts/add-user.js",
+    "list-users": "node dist/src/scripts/list-users.js",
+    "delete-user": "node dist/src/scripts/delete-user.js",
     "start": "node --env-file-if-exists=.env dist/src/server/main.js"
   },
   "dependencies": {

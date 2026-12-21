@@ -45,6 +45,10 @@ the Tailscale section below (`NOTESY_SECURE_COOKIES=1` is already set in
 - **Accounts:** `docker compose exec notesy node dist/src/scripts/add-user.js
   -- <username> [--reset-password]` (asks for the password twice; to script
   it: `printf 'pw\npw\n' | docker compose exec -T notesy node …`).
+- **User admin:** `list-users` and `delete-user` share the same in-container
+  pattern: `docker compose exec notesy node dist/src/scripts/list-users.js`
+  / `docker compose exec notesy node dist/src/scripts/delete-user.js --
+  <username>` (deleting a user also deletes their documents).
 - **Backup:** `docker compose down`, then copy `data/` — same as below.
 - **Updates:** `git pull && docker compose up -d --build` (rebuilds the
   image; the build stage runs the test suite, so a broken build fails loudly).
@@ -108,6 +112,8 @@ Copy `.env.example` to `.env` (gitignored) to override defaults:
 | `npm start` | run compiled server (build first) |
 | `npm test` | run compiled tests in `dist/test/` |
 | `npm run add-user -- <name>` | create account / `--reset-password` |
+| `npm run list-users` | list accounts (username + created date) |
+| `npm run delete-user -- <name>` | delete account and their documents |
 
 ## Troubleshooting
 

@@ -181,6 +181,26 @@ export const updateUserPassword = (
     db.raw.prepare('UPDATE users SET pw_hash = ?, pw_salt = ? WHERE id = ?').run(pwHash, pwSalt, id),
   ) > 0;
 
+export const listUsers = (db: Db): StoredUser[] =>
+  (db.raw
+    .prepare('SELECT * FROM users ORDER BY username ASC')
+    .all() as unknown as UserRow[]).map(toStoredUser);
+
+/**
+ * Delete a user and everything they own: their docs go first (the items
+ * cascade via the FK), then the user row. Returns null when the user does not
+ * exist. Their session cookies stop working immediately — the API session gate
+ * re-checks findUserById on every request.
+ */
+export const deleteUser = (db: Db, id: string): { deletedDocs: number } | null => {
+  if (!findUserById(db, id)) return null;
+  const deletedDocs = changedRows(
+    db.raw.prepare('DELETE FROM docs WHERE owner_id = ?').run(id),
+  );
+  db.raw.prepare('DELETE FROM users WHERE id = ?').run(id);
+  return { deletedDocs };
+};
+
 // --- docs ---
 
 /**

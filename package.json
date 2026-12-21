@@ -10,7 +10,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "tsc",
-    "test": "node --test dist/test/",
+    "test": "node --test 'dist/test/*.test.js'",
     "check": "npm run typecheck && npm run build && npm run test",
     "dev": "node scripts/dev.mjs",
     "add-user": "node dist/src/scripts/add-user.js",

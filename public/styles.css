@@ -36,7 +36,7 @@ html, body {
 }
 
 .logo {
-  margin: 0;
+  margin: 0 0 5px 0;
   font-size: 2rem;
   font-weight: 700;
   background: linear-gradient(90deg, var(--accent), var(--accent-2));
@@ -117,12 +117,14 @@ html, body {
   margin-left: auto;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 .user-name { color: var(--muted); font-size: 0.85rem; }
 .user-icon { color: var(--muted); vertical-align: middle; margin-right: 6px; }
 /* extra breathing room between the profile name and the logout button */
-.user-area > .btn { margin-left: 12px; }
+@media screen and (min-width: 500px) {
+    .user-area > .btn { margin-left: 12px; }
+}
 
 .login-view { display: flex; justify-content: center; padding-top: 8vh; }
 .login-card {

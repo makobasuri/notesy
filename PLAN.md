@@ -360,3 +360,256 @@ if B2+ needs migration, add a `meta.schema_version` guard in `db.ts`.
 | P8 | Icons from a generated-PNG script | `public/icons/*` can be swapped by hand any time. |
 
 **Open questions: none.** The G0 gate is now just: user approves → start B2.
+
+---
+
+## 14. v0.2 plan — performance & checklist UX (2026-12-22)
+
+User-reported issues after running v0.1.0 on the NAS + Android. Four issues;
+issue 1 is split into diagnosis + fix batches. **Gate model: the user gives a
+go/no-go after each issue (G4–G7 below); no batch starts before the previous
+issue is accepted.** Conventions from §10 and HANDOFF apply unchanged
+(one batch per commit, `npm run check` green, textContent-only, no inline
+styles, no new runtime deps unless stated here).
+
+### 14.1 Issue 1 — Performance on the NAS (batches B7 + B8, optional B9)
+
+**Analysis (architect, 2026-12-22).** The bottleneck is *not* the database.
+The data set is tiny (household: dozens of docs, hundreds of items); local
+probe baseline (§14.8) shows every read/write at ~1 ms and the SSE echo at
+~9 ms. What actually makes every action feel laggy is the interaction pattern:
+
+1. **Every mutation costs 2+ network round-trips**: the mutation itself, then
+   an SSE echo of *our own* change, which triggers a full-view refetch
+   (`getDoc` + `listItems` **sequentially**, then `replaceChildren` of the
+   whole view). On the phone→tailscale→NAS path each round-trip is the
+   dominant cost.
+2. **Full DOM rebuild per echo**: toggle/delete/add each rebuild the entire
+   view — visible flicker and CPU on the phone, plus focus/caret juggling.
+3. **Typing**: autosave is already debounced (500 ms), but each save's SSE
+   echo refetches and rebuilds the editor while the user is still typing —
+   the "unresponsive input" feeling. The debounce exists; what's missing is
+   *not refetching into the field you're editing*.
+4. NAS-specific unknowns (tailscale serve overhead, CPU-bound Node on a slow
+   box, disk) — **measure before assuming** (B7).
+
+**Decision D1 — no Rust/redb rewrite (PROVISIONAL — reviewer confirms).**
+A Rust backend with redb would not be noticeably faster for this workload:
+(a) the DB is not the bottleneck (probe numbers above; B7 will confirm on the
+NAS); (b) redb is an embedded single-writer store — we would still have to
+build an HTTP/SSE layer from scratch, i.e. replace the *cheap* part and
+rewrite the *expensive* part; (c) it doubles the toolchain (Rust cross-compile
+in the NAS Docker image) against the repo's "keep deps minimal" rule; (d)
+the lag is client-side interaction design, which no backend swap fixes.
+**What would reopen it:** B7 numbers showing server-side handling (not
+network/DOM) dominates — e.g. item writes >100 ms p95 on the NAS at idle.
+Escalate to the user before any stack change.
+
+**B7 — Diagnose (measure, don't guess).** Run `scripts/perf-probe.mjs`
+(scaffold, committed) on the NAS twice: against `http://127.0.0.1:3717`
+inside/next to the container (server baseline) and against the
+`https://<host>.ts.net` URL (tailscale-serve path); record both tables in
+HANDOFF.md with the user's phone-observed feel. Acceptance: two number tables
++ a one-paragraph verdict (server-bound vs network/serve-bound vs client-bound)
+in HANDOFF.md. Verify: probe exits 0 on both runs. No code changes to the app.
+*Gate before B8: user confirms numbers; if verdict is server-bound, reviewer
+re-checks D1 before proceeding.*
+
+**B8 — Client responsiveness (the actual fix).** All changes in
+`src/client/main.ts` (+ `api.ts` if a helper is cleaner):
+
+- **Self-echo suppression**: module-level `Map<string, number>` of
+  `itemId`/`docId` → timestamp, marked on every mutation this client sends;
+  the SSE `onEvent` handler skips the resync when the event matches an own
+  mutation newer than 5 s (TTL constant `ECHO_SUPPRESS_MS = 5000`, and the
+  entry is deleted on match). Events from *other* devices still resync.
+  Known trade-off: if the server mutated something differently, the UI stays
+  stale until the next event or navigation — acceptable under §7.1 LWW model.
+- **In-place item updates, no refetch**: toggle → flip the row's `done` class
+  + update the progress header text/`value` attribute in place (no `resync()`);
+  delete → remove the row node + update counts in place; add → on the 201
+  response (which already returns the `Item`), swap the temp row for the real
+  row in place instead of `resync()`. Keep `resync()` only for events from
+  other devices and outbox flushes.
+- **Parallel view fetches**: `docView` currently awaits `getDoc` then
+  `listItems` sequentially — fetch both with `Promise.all`.
+- **Don't refetch into the field you're editing**: skip a resync while the
+  focused element is the title input or note textarea of the current doc
+  (the debounced save is the source of truth until blur); re-render normally
+  on blur. (Reuse the existing `captureFocus` helpers' domain knowledge;
+  simplest correct form: check `document.activeElement` class in the SSE
+  handler.)
+- Manual acceptance (phone or devtools throttling): toggling an item causes
+  exactly one network request (the PATCH) and zero full-view rebuilds;
+  deleting likewise; typing in a note produces no view rebuild between saves;
+  second browser tab still updates live. Verify: `npm run check` exit 0 +
+  the manual protocol above (report actual observations, no browser
+  automation per P9).
+
+**B9 — (conditional) server/infra follow-ups. ONLY if B7 verdict is
+server-bound** (e.g. prepared-statement caching in `db.ts`, `busy_timeout`,
+or tailscale serve tuning). Do not pre-build; if B7 says network/client-bound
+(likely), B9 is cancelled and the go moves to issue 2.
+
+### 14.2 Issue 2 — Remove the clear-done confirmation (batch B10)
+
+The user does not want a dialog before "Clear done". `src/client/main.ts`
+`clearDone()` (~line 389): delete the `confirm(...)` line; keep the
+`done.length === 0` guard. Everything else (offline queue path, toast,
+`Promise.allSettled` + error toast) stays. Also drop the confirmation mention
+in §6 if it names one (grep first). Acceptance: clicking "Clear done (n)"
+deletes immediately; errors still toast; offline still queues. Verify:
+`npm run check` + manual click. NOTE: the *document* delete `confirm()` stays
+(out of scope — user asked only about clear-done; decision D5).
+
+### 14.3 Issue 3 — Logo SVG breaks the header on some Android phones (batch B11)
+
+Root cause: the logo mark is an inline SVG with **fixed pixel attributes**
+(`width="23" height="22"`) plus `transform: scale(1.4)` in CSS
+(`public/index.html` line 15, `public/styles.css` `.logo-mark`). It does not
+scale with the surrounding text metrics, so on phones with different font
+rendering/size (Roboto, large accessibility font) it overflows and the flex
+topbar wraps/breaks.
+
+Fix (both files):
+
+- `index.html`: remove the `width`/`height` attributes from the logo SVG
+  (keep `viewBox` — CSS sizes it).
+- `styles.css` `.logo-mark`: size in `em` so it tracks the word
+  (`height: 1.05em; width: auto;`), drop the `transform: scale(1.4)` (fold
+  the visual size into the em value), keep baseline `vertical-align` but
+  express it in `em` too (e.g. `-0.12em`) — verify visually at 100% and 150%
+  font scale.
+- Defensive header rules: `.logo { white-space: nowrap; }`, `.topbar {
+  flex-wrap: wrap; row-gap: 4px; }` so a worst case wraps *between* topbar
+  groups instead of shattering the word.
+- Acceptance: at 320 px viewport width AND browser font-size 150%, the header
+  renders on one line, no horizontal overflow (check
+  `document.documentElement.scrollWidth <= window.innerWidth` in devtools),
+  and the mark sits on the baseline like the "o" it replaces. Verify:
+  `npm run check` (CSS/HTML untouched by build, but keep the gate green) +
+  the devtools check + **user confirms on the offending Android phone** (part
+  of gate G6).
+
+### 14.4 Issue 4 — Edit checklist item text after adding (batch B12)
+
+Server already supports it: `PATCH /api/items/:id` accepts `text`
+(`UpdateItemBody`, `store.updateItem`, empties rejected with 400). Pin it
+with a test if `test/api.test.ts` doesn't already (grep for a text-PATCH
+case; add one if missing — small).
+
+Client (`src/client/main.ts` `itemRow` + `styles.css`), decision D4:
+**single tap on the item text swaps it into an inline edit input.**
+
+- Tap `.item-text` → replace the span with an `<input class="item-edit">`
+  prefilled with the text (autofocus, select-all not required).
+- Enter or blur → commit if trimmed text is non-empty and changed:
+  optimistic span update + `api.updateItem(id, { text })` via the standard
+  `queueIfOffline` path; on error revert + toast. Empty-after-trim → cancel
+  silently (server 400s on empty; don't send).
+- Escape → cancel, no write.
+- While an edit input is focused, the B8 "skip resync" rule must also apply
+  (add `.item-edit` to the skip set) — a remote echo must not eat the edit.
+- Row layout stays ≥44 px targets; no layout shift on swap (input gets the
+  same flex box as the span).
+- Acceptance: edit works online, offline (queues), error-reverts; tapping the
+  checkbox still toggles (text tap no longer risks toggling — it never did);
+  `npm run check` + new server test if added + manual protocol.
+
+### 14.5 Issue 5 — Reorder checklist items (batches B13 server + B14 client)
+
+Good news: **no migration needed** — `items.position` and
+`idx_items_doc(doc_id, position)` already exist and `listItems` orders by
+`position, created_at`.
+
+**B13 — Reorder API (server + tests).** Decision D2: one atomic bulk endpoint
+(per-item position PATCHes were rejected: N round-trips on a slow link, no
+atomicity, racy positions).
+
+- `src/shared/types.ts`: add `ReorderItemsBody { ids: string[] }` and the SSE
+  event variant `{ type: 'items.reorder'; docId: string }` (types-only rule
+  unchanged).
+- `src/server/db.ts`: `reorderItems(db, docId, ids)` — inside one transaction
+  (`BEGIN`/`COMMIT` via `raw.exec`), assign `position = index` to each id;
+  returns `false` when the id set is not an exact permutation of the doc's
+  current items (no partial writes).
+- `src/server/app.ts`: `PATCH /api/docs/:id/items/reorder` — session gate +
+  `canAccessDoc` (404 pattern), body validation (`ids`: array of strings,
+  length ≤ 500 → else 400), on success publish `items.reorder` and return 204.
+  Register it *before* any conflicting `:id` routes if ordering matters (it
+  doesn't — distinct path shape, but keep the items block together).
+- `test/api.test.ts`: permutation success (positions + event via hub), wrong
+  set → 400, foreign/inaccessible doc → 404, empty array → 400.
+- Verify: `npm run check` (expect existing 28 + ~4 new).
+
+**B14 — Reorder UI (client drag).** Decision D3 (PROVISIONAL): native
+Pointer Events long-press drag in a new module `src/client/dnd.ts`
+(~150–250 lines) — **no dragula/dependency**. Reasons: dragula ships no TS
+types, lives outside the tsc build (script tag + global), and the repo rule
+is "runtime deps stay minimal"; pointer events are built into every target
+browser (Chrome Android). *If the user insists on dragula, say so at gate
+G5 — cost is one `<script>` tag + a `d.ts` shim; the rest of the batch is
+unchanged.*
+
+- Row layout change: a drag handle button (≡ icon, 44 px, `title="Drag to
+  reorder"`) inserted **left of the ✕ delete button** (user's suggestion).
+- Interaction: pointerdown on handle + hold 300 ms → "lift" (row gets
+  `.item-lifted`: elevated, `navigator.vibrate(30)` if available) →
+  `pointermove` with `setPointerCapture` reorders by comparing the pointer Y
+  against sibling row midpoints (moving the placeholder row in the DOM; the
+  handle needs `touch-action: none`, everything else keeps scrolling) →
+  `pointerup` commits: optimistic DOM order kept, one
+  `PATCH /api/docs/:id/items/reorder` with the full id list (via
+  `queueIfOffline` — one outbox entry); on failure revert to the pre-drag
+  order + toast.
+- Scope limits (documented in code): no auto-scroll near viewport edges
+  (household lists are short); no cross-doc drag; concurrent edits on two
+  devices resolve last-write-wins per §7.1 (reorder is a whole-list snapshot);
+  keyboard reordering not in v1 (known a11y gap, follow-up candidate).
+- The `items.reorder` SSE event flows through the existing `onEvent`
+  docId-filter → resync automatically; no `sse.ts` change.
+- Acceptance: hold-lift-drag-drop reorders on the phone; order persists
+  across reload; failed reorder reverts; list still scrolls normally when not
+  dragging; checkbox/delete/edit taps unaffected. Verify: `npm run check` +
+  manual phone protocol (user performs it at gate G7).
+
+### 14.6 Batch order & gates
+
+| # | Batch | Issue | Files | Gate after |
+| --- | --- | --- | --- | --- |
+| B7 | Perf diagnosis (probe runs + HANDOFF tables) | 1 | `scripts/perf-probe.mjs` (done, scaffold), HANDOFF.md | **user go** (numbers + D1 check) |
+| B8 | Client responsiveness fixes | 1 | `src/client/main.ts`, maybe `api.ts` | **user go** (G4: feels fast on phone) |
+| B9 | (conditional) server/infra, only if B7 says server-bound | 1 | TBD from B7 verdict | reviewer re-check |
+| B10 | Remove clear-done confirm | 2 | `src/client/main.ts` | **user go** (G5) |
+| B11 | Logo SVG responsive sizing | 3 | `public/index.html`, `public/styles.css` | **user go** (G6: offending phone) |
+| B12 | Item text editing | 4 | `src/client/main.ts`, `styles.css`, maybe `test/api.test.ts` | **user go** |
+| B13 | Reorder API + tests | 5 | `src/shared/types.ts`, `src/server/db.ts`, `src/server/app.ts`, `test/api.test.ts` | reviewer (free) — API shape D2 |
+| B14 | Reorder drag UI | 5 | `src/client/dnd.ts` (new), `src/client/main.ts`, `styles.css` | **user go** (G7: phone test) |
+
+Executor prompts: `prompts/b7-perf-diagnosis-coder.md` is written (worked
+example, paste-ready). One prompt per remaining batch is written **as its
+gate passes** (keeps prompts aligned with what the previous batch actually
+shipped). Each prompt repeats the HARD RULES block from §14 intro.
+
+**Stop rule for executors:** if a batch's acceptance criteria seem wrong or
+a design decision above looks broken, stop and escalate — do not improvise.
+
+### 14.7 Provisional decisions needing review
+
+| # | Decision | Status | What could break it / reviewer question |
+| --- | --- | --- | --- |
+| D1 | No Rust/redb rewrite; fix the client interaction pattern instead (§14.1) | PROVISIONAL | Reopen only if B7 shows server-bound latency >100 ms p95 at idle. User/ruling at B7 gate. |
+| D2 | Bulk reorder endpoint `PATCH /api/docs/:id/items/reorder {ids}` + `items.reorder` SSE event | PROVISIONAL | Reviewer at B13 gate: alternative was per-item position PATCH (rejected: N round-trips, racy). |
+| D3 | Pointer-Events drag, no dragula dependency; 300 ms hold to lift | PROVISIONAL | User mentioned dragula — confirm at G5 or before B14; dependency cost stated in B14. |
+| D4 | Tap item text → inline edit (Enter/blur commit, Esc cancel) | PROVISIONAL | Interaction taste; alternative is a dedicated edit button (more chrome, smaller targets). |
+| D5 | Document-delete `confirm()` stays; only clear-done loses its confirm | settled unless user says otherwise | — |
+| D6 | Self-echo suppression TTL = 5 s, client-side (no server origin tagging) | PROVISIONAL (low risk) | Stale-until-next-event trade-off documented in B8; server-side origin ids were rejected as over-engineering for 2 devices. |
+
+### 14.8 Scaffold: perf probe (committed with this plan)
+
+`scripts/perf-probe.mjs` — dependency-free, runs against any instance:
+`node scripts/perf-probe.mjs --base URL [--user U --pass P] [--n 15]`.
+Measures health/static/login/reads/item-write-cycle/**SSE echo latency** and
+prints p50/p95/max. Verified locally 2026-12-22 (baseline on this sandbox:
+reads ~1 ms, SSE echo p50 9 ms). The B7 executor does *not* write this tool;
+they run it on the NAS and record results.

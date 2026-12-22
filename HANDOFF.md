@@ -42,10 +42,13 @@ two-user curl SSE smoke; the delete-permission question was resolved by user
 decision 2026-12-20 and is pinned by a test). B2 + UI design notes done
 earlier; logo finalised by the user (small-caps "n" + smiley-with-pen as the
 "O", commit c38db49).
-**Next:** G3 — final acceptance: user walkthrough of the README from a clean
-clone (user code review of v0.1.0 done 2026-12-20 — "looks fine"; follow-up
-notes in `prompts/b6-review-followups-coder.md` deferred by the user). All
-PLAN §10 batches are complete.
+**Next:** v0.2 plan — **PLAN.md §14** (2026-12-22): NAS performance
+(diagnosis B7 + client fixes B8), remove clear-done confirm (B10), logo SVG
+responsive sizing (B11), item text editing (B12), item reordering (B13 API +
+B14 drag UI). Gates: user go after each issue. First executor prompt:
+`prompts/b7-perf-diagnosis-coder.md`. Scaffold for B7 (`scripts/perf-probe.mjs`)
+is committed and verified locally. G3 (README walkthrough) is superseded by
+the v0.2 gate cycle unless the user wants it separately.
 
 ## Read first
 

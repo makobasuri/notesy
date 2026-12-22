@@ -50,6 +50,71 @@ B14 drag UI). Gates: user go after each issue. First executor prompt:
 is committed and verified locally. G3 (README walkthrough) is superseded by
 the v0.2 gate cycle unless the user wants it separately.
 
+## B7 — perf diagnosis (v0.2, PLAN §14.1)
+
+**Status: local sanity run DONE (2026-12-22); NAS runs pending — the
+execution sandbox cannot reach the NAS, so the commands below are handed to
+the user (per the B7 prompt: state explicitly, do not guess results).**
+
+### Local sanity run (this sandbox, throwaway server + scratch DB, n=15)
+
+```
+Notesy perf probe — http://127.0.0.1:3799 (n=15)
+  GET /api/health                    p50 1 ms | p95 29 ms | max 29 ms (n=15)
+  GET /styles.css                    p50 0 ms | p95 1 ms | max 1 ms (n=15)
+  POST /api/login                    p50 34 ms | p95 34 ms | max 34 ms (n=1)
+  POST /api/docs (setup)             p50 2 ms | p95 2 ms | max 2 ms (n=1)
+  GET /api/docs                      p50 0 ms | p95 1 ms | max 1 ms (n=15)
+  GET /api/docs/:id/items            p50 0 ms | p95 1 ms | max 1 ms (n=15)
+  POST item (create)                 p50 1 ms | p95 1 ms | max 1 ms (n=5)
+  PATCH item (toggle)                p50 1 ms | p95 1 ms | max 1 ms (n=5)
+  DELETE item                        p50 1 ms | p95 1 ms | max 1 ms (n=5)
+  SSE echo (mutate -> item.upsert)   p50 7 ms | p95 11 ms | max 11 ms (n=6)
+```
+
+Probe exited 0. Matches the PLAN §14.8 baseline (reads ~1 ms, SSE echo p50
+~9 ms → 7 ms here). The login 34 ms is the one-time scrypt cost, not a
+per-action cost. The probe creates one throwaway checklist doc and deletes
+it; the scratch server/DB were deleted afterwards.
+
+### NAS runs (user performs — paste the output back)
+
+a) **Server baseline, on the NAS itself** (host or container):
+
+```sh
+node scripts/perf-probe.mjs --base http://127.0.0.1:3717 \
+  --user <their-user> --pass <their-pass> --n 15
+```
+
+If node isn't on the NAS host, run it inside the container:
+
+```sh
+docker compose cp scripts/perf-probe.mjs notesy:/tmp/
+docker compose exec notesy node /tmp/perf-probe.mjs \
+  --base http://127.0.0.1:3717 --user <their-user> --pass <their-pass> --n 15
+```
+
+b) **Tailscale-serve path, from any machine on the tailnet:**
+
+```sh
+node scripts/perf-probe.mjs --base https://<host>.<tailnet>.ts.net \
+  --user <their-user> --pass <their-pass> --n 15
+```
+
+Caveat: tailscale's cert may need the tailnet CA for node's fetch — if TLS
+verification fails, run the probe from the phone's browser devtools instead,
+or use the tailscale IP and accept the caveat. Report whichever path worked;
+do not fabricate. Also record **one line from the user: which actions feel
+laggiest on the phone.**
+
+### Verdict — PENDING (needs the two NAS tables + the phone-feel line)
+
+Decision rule (PLAN §14.1): if item writes or reads are **>100 ms p95 on the
+NAS baseline at idle** → "server-bound — D1 re-check needed" and stop before
+B8/B9. Otherwise the likely verdict is **network/client-bound**, which
+confirms B8 (client responsiveness fixes) as the next batch — B8 still waits
+for the user's go at the B7 gate.
+
 ## Read first
 
 1. `PLAN.md` — architecture, API contract, batch plan, decision status (§13).

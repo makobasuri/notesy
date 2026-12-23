@@ -294,8 +294,8 @@ updates live.
 
 ## B13 — reorder API (v0.2, PLAN §14.5)
 
-**Status: implemented 2026-12-23; gate = reviewer sign-off on D2 (free — no
-user phone test before B14).** Server-only; the drag UI is B14.
+**Status: implemented 2026-12-23; gate passed — user gave the B13→B14 go
+2026-12-23 (D2 shape signed off).** Server-only; the drag UI is B14.
 
 Per PLAN §14.5 / decision D2 (one atomic bulk endpoint; per-item position
 PATCHes were rejected — N round-trips on a slow link, no atomicity, racy
@@ -327,6 +327,46 @@ specified; reviewer/user sign-off on the API shape is the remaining B13 gate
 `items.reorder` event flows through the existing `onEvent` docId filter →
 resync automatically, so `sse.ts` needs no change; the client will call this
 endpoint from the drag UI.
+
+## B14 — reorder drag UI (v0.2, PLAN §14.5)
+
+**Status: implemented 2026-12-23; gate G7 pending (user phone test).**
+
+Per PLAN §14.5 / D3 (native Pointer Events, no dragula, no new deps):
+
+- New `src/client/dnd.ts` (~190 lines, zero deps): delegated pointerdown on
+  `[data-drag-handle]` from the checklist zone; 300 ms hold (move > 10 px
+  before the hold elapses = cancel — scrolling, not holding) → lift
+  (`.item-lifted` + `navigator.vibrate(30)` when available);
+  `setPointerCapture` on the handle so the drag survives the finger leaving
+  the row; pointermove reorders live by comparing the pointer Y against
+  sibling midpoints (DOM `insertBefore`); pointerup commits only when the id
+  order actually changed (released hold or a row ending back at its start =
+  no-op, no PATCH/event); pointercancel restores the pre-drag DOM from a
+  snapshot. A view rebuild mid-drag (remote resync) aborts silently via
+  isConnected guards — no commit.
+- `itemRow`: ≡ handle button (44 px, `data-drag-handle`, title/aria-label
+  "Drag to reorder") left of the ✕. `checklistView`: `commitReorder(ids)`
+  reorders the local model to match the DOM, then sends the ONE bulk
+  `PATCH /api/docs/:id/items/reorder` via `queueIfOffline` (a single outbox
+  entry offline; a replay 400 — list changed meanwhile — is dropped by the
+  outbox with a report, and the post-flush resync is the server truth).
+  Failure → pre-drag order restored + toast (per PLAN). Echo suppression
+  marks `doc:<docId>` (items.reorder carries no itemId → onEvent keys it as
+  a doc event; same trade-off class as D6).
+- `styles.css`: `.btn-drag` (44 px, `touch-action: none`, grab cursor, accent
+  hover — not the ✕ danger red) + `.item-lifted` (panel-2 bg, accent outline,
+  shadow). No inline styles.
+- `sw.js`: CACHE → `notesy-shell-v4`; SHELL += `/assets/dnd.js` (verified in
+  the build output).
+
+Verify: `npm run check` exit 0 — 38/38 tests; UI stays manual per §9/P9 (no
+new automated tests). G7 manual protocol (user, phone): hold-lift-drag-drop
+reorders; order persists across reload; a failed reorder reverts + toasts;
+the list still scrolls normally when not dragging; checkbox/delete/edit taps
+unaffected. Known gaps (documented in dnd.ts): no edge auto-scroll, no
+cross-doc drag, no keyboard reordering (a11y follow-up candidate); a second
+finger during a drag is ignored.
 
 ## Read first
 

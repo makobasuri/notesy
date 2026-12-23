@@ -252,7 +252,44 @@ P9 — visual confirmation is the user's at G6. Note for G6: with the layout
 box now the full viewBox, the pen sits slightly higher relative to the
 baseline and the visual gap to "tesy" is a touch wider than under the old
 scale(1.4) rendering; the knobs are `vertical-align` and `margin-right` on
-`.logo-mark` if the user wants them tuned.
+`.logo-mark` if the user wants them tuned. **Follow-up (2026-12-23):** the
+ user tested on a *good* phone and tuned the mark themselves (commit
+ `8780b7c` — margins dropped, `vertical-align: -0.25em`). G6 deferred by the
+ user until the offending phone is at hand.
+
+## B12 — item text editing (v0.2, PLAN §14.4)
+
+**Status: implemented 2026-12-23; gate pending (user manual protocol).**
+
+Client (`src/client/main.ts` + `public/styles.css`), per PLAN §14.4 / D4:
+tapping `.item-text` swaps the span for an `<input class="item-edit">` in
+place (autofocus; same flex box → no layout shift; borderless until focused,
+≥ 44 px; `cursor: text` affordance on the span). Enter or blur commits when
+the trimmed text is non-empty and changed: optimistic span + local-model
+update, then `PATCH /api/items/:id` via the standard `queueIfOffline` path
+with `markOwnMutation` echo suppression (success costs no refetch); error
+reverts + toast. Escape cancels; empty-after-trim cancels silently (never
+sent — the server 400s on empty). `.item-edit` joined B8's skip-resync set
+(`isEditingDocFields`) so a remote echo can't eat an open edit. Known limit
+(documented in code): a resync from a non-event path (outbox flush / SSE
+reconnect) still rebuilds the view and drops an open edit — rare, same
+trade-off class as B8's.
+
+**Server hardening (flagged deviation):** PLAN §14.4 stated the server
+already rejected empty text with 400 — in fact only POST did;
+`PATCH /api/items/:id` accepted `''`/whitespace. Hardened the PATCH route to
+trim text (consistent with create) and reject empty-after-trim with 400, per
+the B6 "documented but not enforced" precedent. Pinned by a new
+`test/api.test.ts` test ("item text edits via PATCH are trimmed;
+empty-after-trim is rejected (B12)"). Client behaviour per PLAN is unchanged
+(it never sends empty); if the user objects to the server change it is a
+small revert.
+
+Verify: `npm run check` exit 0 — 34/34 tests (33 + 1 new). Manual protocol
+(user, phone or devtools): edit works online; offline queues (optimistic
+text stays until replay + resync); error reverts + toast; the checkbox still
+toggles; an edit commit causes no full-view rebuild; a second tab still
+updates live.
 
 ## Read first
 

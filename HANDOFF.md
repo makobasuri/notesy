@@ -206,7 +206,9 @@ untouched.
 
 ## B10 — clear-done confirmation (v0.2, PLAN §14.2, revised by user)
 
-**Status: implemented 2026-12-23 (two commits); gate G5 pending.**
+**Status: implemented 2026-12-23 (two commits); gate G5 PASSED 2026-12-23** —
+user: "all good" + go for B11; D3 confirmed the same day (native pointer
+events, no dragula).
 G4 passing accepted issue 1, which unblocked issue 2 per the §14 gate model.
 PLAN §14.2 said to delete the clear-done `confirm()` entirely — the user then
 revised (2026-12-23): they *do* want confirmation, "but no alert" — a minimal
@@ -230,6 +232,27 @@ this document?" — Delete/Cancel) instead of the native `confirm()`. D5 is
 therefore fully retired: no native confirm/alert left in the client (grepped).
 showModal() modality prevents stacked dialogs. Verify: `npm run check` +
 manual click on a doc card.
+
+## B11 — responsive logo sizing (v0.2, PLAN §14.3)
+
+**Status: implemented 2026-12-23; gate G6 pending** — user confirms on the
+offending Android phone; also worth the 320 px viewport + 150 % font check
+(one line, no horizontal overflow, mark on the baseline).
+
+Per PLAN §14.3: dropped the fixed `width="23" height="22"` attrs from the
+inline logo SVG (`public/index.html`; viewBox kept); `.logo-mark` in
+`public/styles.css` is now sized in em (`height: 1.05em; width: auto;`,
+`vertical-align: -0.12em`) instead of `transform: scale(1.4)` + `-3.5px`,
+so the mark tracks the word at any font scale. Defensive header rules:
+`.logo { white-space: nowrap; }` and `.topbar { flex-wrap: wrap; row-gap:
+4px; }` — worst case wraps *between* topbar groups instead of shattering
+the word. SW cache bumped to `notesy-shell-v3` (shell changed). Verify:
+`npm run check` exit 0 (33/33 tests, 2026-12-23). No browser automation per
+P9 — visual confirmation is the user's at G6. Note for G6: with the layout
+box now the full viewBox, the pen sits slightly higher relative to the
+baseline and the visual gap to "tesy" is a touch wider than under the old
+scale(1.4) rendering; the knobs are `vertical-align` and `margin-right` on
+`.logo-mark` if the user wants them tuned.
 
 ## Read first
 

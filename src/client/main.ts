@@ -4,8 +4,10 @@
  * row, clear-done, sticky add row, 44 px tap targets), safe-area insets, and
  * resync re-renders that preserve focus/selection. Batch 5 adds the PWA
  * layer (PLAN §8): service worker + manifest, install button, and an offline
- * outbox that queues mutations and replays them on reconnect. User data
- * renders via textContent only — NEVER innerHTML.
+ * outbox that queues mutations and replays them on reconnect. Batch B8
+ * (PLAN §14.1) makes mutations cheap: self-echo suppression, in-place item
+ * updates, parallel view fetches, and no refetch into the field being
+ * edited. User data renders via textContent only — NEVER innerHTML.
  */
 import { api } from './api.js';
 import { connectEvents, type EventStream } from './sse.js';
@@ -29,6 +31,32 @@ let eventStream: EventStream | null = null;
  * confirms them (PLAN §7 reconciliation).
  */
 const pendingAdds = new Map<string, Map<string, string>>();
+
+/**
+ * B8 self-echo suppression (PLAN §14.1, D6): ids of mutations THIS client
+ * sent, keyed `item:<id>` / `doc:<id>` -> sent-at ms. SSE echoes of them are
+ * skipped — the optimistic UI is already correct — and entries are consumed
+ * on match or pruned after ECHO_SUPPRESS_MS. Trade-off: if the server mutated
+ * something differently, the UI stays stale until the next event or
+ * navigation — acceptable under the §7.1 LWW model.
+ */
+const ECHO_SUPPRESS_MS = 5000;
+const ownMutations = new Map<string, number>();
+
+const markOwnMutation = (key: string): void => {
+  const now = Date.now();
+  for (const [existing, sentAt] of ownMutations) {
+    if (now - sentAt > ECHO_SUPPRESS_MS) ownMutations.delete(existing);
+  }
+  ownMutations.set(key, now);
+};
+
+const consumeOwnMutation = (key: string): boolean => {
+  const sentAt = ownMutations.get(key);
+  if (sentAt === undefined) return false;
+  ownMutations.delete(key);
+  return Date.now() - sentAt <= ECHO_SUPPRESS_MS;
+};
 
 // --- small utilities -----------------------------------------------------
 
@@ -140,6 +168,30 @@ const restoreFocus = (snapshot: FieldSnapshot | null): void => {
   }
 };
 
+/**
+ * B8: true while the user types in the current doc's title/textarea. SSE
+ * resyncs are skipped in that state — refetching into the field being edited
+ * is what made typing feel unresponsive (PLAN §14.1 B8); the debounced save
+ * is the source of truth until blur.
+ */
+const isEditingDocFields = (): boolean => {
+  const active = document.activeElement;
+  return (
+    active instanceof HTMLElement &&
+    appRoot.contains(active) &&
+    (active.classList.contains('title-input') || active.classList.contains('note-editor'))
+  );
+};
+
+/** B8: blur on a doc field -> catch up on changes skipped while editing.
+ *  Skipped when focus moved to another element inside the view: a view
+ *  rebuild between mousedown and mouseup would swallow the click. */
+const scheduleResyncAfterEdit = (ev: FocusEvent): void => {
+  const to = ev.relatedTarget;
+  if (to instanceof HTMLElement && appRoot.contains(to)) return;
+  resync();
+};
+
 /** Autosave indicator (B4): queried live so view rebuilds don't strand it. */
 const setSaveIndicator = (state: 'saving' | 'saved' | 'queued'): void => {
   const el = appRoot.querySelector<HTMLElement>('.save-indicator');
@@ -165,6 +217,7 @@ const saveDocField = (docId: string, field: 'title' | 'content', value: string):
     setSaveIndicator('queued'); // replays on reconnect; indicator shows until then
     return;
   }
+  markOwnMutation(`doc:${docId}`); // B8: suppress the echo — no rebuild mid-typing
   setSaveIndicator('saving');
   void api
     .updateDoc(docId, { [field]: value })
@@ -266,13 +319,16 @@ const docCard = (doc: DocSummary): HTMLElement => {
       toast('Delete queued — syncs when online'); // card clears on the post-replay resync
       return;
     }
+    markOwnMutation(`doc:${doc.id}`); // B8: suppress the echo; render() below is the truth
     void api.deleteDoc(doc.id).then(render).catch((err) => reportError('Delete', err));
   });
   return card;
 };
 
 const docView = async (id: string): Promise<HTMLElement> => {
-  const doc = await api.getDoc(id);
+  // B8: doc + items fetched in parallel — one round-trip before the view can
+  // render (checklists need both; for notes the items call returns []).
+  const [doc, items] = await Promise.all([api.getDoc(id), api.listItems(id)]);
   const saveField = (field: 'title' | 'content') =>
     debounce((value: string): void => saveDocField(doc.id, field, value), 500);
 
@@ -283,6 +339,9 @@ const docView = async (id: string): Promise<HTMLElement> => {
     'aria-label': 'Document title',
   });
   titleInput.addEventListener('input', () => saveField('title')(titleInput.value));
+  // B8: SSE resyncs are skipped while a doc field is focused; catch up on
+  // blur (see scheduleResyncAfterEdit).
+  titleInput.addEventListener('blur', (ev) => scheduleResyncAfterEdit(ev));
 
   const toggle = privateToggle(doc);
   return element(
@@ -296,7 +355,7 @@ const docView = async (id: string): Promise<HTMLElement> => {
       element('span', { class: 'save-indicator', 'aria-hidden': 'true' }),
       ...(toggle ? [toggle] : []),
     ),
-    doc.kind === 'note' ? noteEditor(doc) : await checklistView(doc),
+    doc.kind === 'note' ? noteEditor(doc) : checklistView(doc, items),
   );
 };
 
@@ -314,6 +373,7 @@ const privateToggle = (doc: Doc): HTMLElement | null => {
     ) {
       return;
     }
+    markOwnMutation(`doc:${doc.id}`); // B8: the checkbox state is the feedback
     void api
       .updateDoc(doc.id, { private: checkbox.checked })
       .catch((err) => {
@@ -338,6 +398,7 @@ const noteEditor = (doc: Doc): HTMLElement => {
   textarea.value = doc.content;
   const save = debounce((value: string): void => saveDocField(doc.id, 'content', value), 500);
   textarea.addEventListener('input', () => save(textarea.value));
+  textarea.addEventListener('blur', (ev) => scheduleResyncAfterEdit(ev)); // B8
   return textarea;
 };
 
@@ -361,29 +422,39 @@ const checklistHeader = (
     }),
   );
   if (doneCount > 0) {
-    const button = element(
-      'button',
-      { class: 'btn btn-ghost btn-clear-done' },
-      `Clear done (${doneCount})`,
-    );
-    button.addEventListener('click', onClearDone);
-    header.append(button);
+    header.append(clearDoneButton(doneCount, onClearDone));
   }
   return header;
 };
 
-/** Temp row for an in-flight optimistic add; the refetch replaces it with the real row. */
-const optimisticRow = (text: string): HTMLElement =>
+/** Temp row for an in-flight optimistic add. B8: the 201 response swaps it
+ *  for the real row in place (data-temp-id finds it); a resync replaces it
+ *  otherwise (PLAN §7). */
+const optimisticRow = (tempId: string, text: string): HTMLElement =>
   element(
     'li',
-    { class: 'item item-pending' },
+    { class: 'item item-pending', 'data-temp-id': tempId },
     element('span', { class: 'item-check', 'aria-hidden': 'true' }),
     element('span', { class: 'item-text' }, text),
     element('span', { class: 'item-spacer', 'aria-hidden': 'true' }),
   );
 
-const checklistView = async (doc: Doc): Promise<HTMLElement> => {
-  const items = await api.listItems(doc.id);
+/** "Clear done (n)" button — shared by the initial header render (B4) and
+ *  the in-place chrome updates (B8). */
+const clearDoneButton = (doneCount: number, onClearDone: () => void): HTMLElement => {
+  const button = element(
+    'button',
+    { class: 'btn btn-ghost btn-clear-done' },
+    `Clear done (${doneCount})`,
+  );
+  button.addEventListener('click', onClearDone);
+  return button;
+};
+
+const checklistView = (doc: Doc, initialItems: Item[]): HTMLElement => {
+  // B8: the local item array is the view's source of truth — toggles, adds
+  // and deletes update it + the DOM in place instead of refetching.
+  let items = initialItems;
   const listZone = element('div', { class: 'checklist-zone' });
 
   const clearDone = (): void => {
@@ -400,13 +471,59 @@ const checklistView = async (doc: Doc): Promise<HTMLElement> => {
       );
       return;
     }
+    done.forEach((item) => markOwnMutation(`item:${item.id}`));
     void Promise.allSettled(done.map((item) => api.deleteItem(item.id))).then((results) => {
-      const failures = results.flatMap((result) =>
-        result.status === 'rejected' ? [result.reason] : [],
+      const failure = results.find(
+        (result): result is PromiseRejectedResult => result.status === 'rejected',
       );
-      if (failures.length > 0) reportError('Clear done', failures[0]);
-      resync();
+      if (failure) {
+        reportError('Clear done', failure.reason);
+        resync(); // some deletes failed — the server is the truth again
+        return;
+      }
+      const doneIds = new Set(done.map((item) => item.id));
+      items = items.filter((item) => !doneIds.has(item.id));
+      renderItems(); // local rebuild: done rows gone, no refetch (B8)
     });
+  };
+
+  /** B8: update the progress chrome in place after an in-place toggle/delete
+   *  — no refetch, no row rebuild. Structural cases (header appears or
+   *  disappears) fall back to renderItems, which is local-only. */
+  const updateChrome = (): void => {
+    const doneCount = items.filter((item) => item.done).length;
+    const total = items.length + (pendingAdds.get(doc.id)?.size ?? 0);
+    const header = listZone.querySelector<HTMLElement>('.checklist-progress');
+    if (!header || total === 0) {
+      renderItems();
+      return;
+    }
+    const progressText = header.querySelector<HTMLElement>('.progress-text');
+    if (progressText) progressText.textContent = `${doneCount}/${total} done`;
+    const track = header.querySelector<HTMLProgressElement>('.progress-track');
+    if (track) {
+      track.value = doneCount;
+      track.max = total;
+    }
+    const button = header.querySelector<HTMLButtonElement>('.btn-clear-done');
+    if (doneCount > 0) {
+      if (button) button.textContent = `Clear done (${doneCount})`;
+      else header.append(clearDoneButton(doneCount, clearDone));
+    } else {
+      button?.remove();
+    }
+  };
+
+  const itemHandlers = {
+    onToggled: (item: Item, done: boolean): void => {
+      item.done = done; // keep the local model in sync for counts
+      updateChrome();
+    },
+    onDeleted: (item: Item): void => {
+      items = items.filter((candidate) => candidate.id !== item.id);
+      listZone.querySelector(`[data-id="${item.id}"]`)?.remove();
+      updateChrome();
+    },
   };
 
   /** Server items first, then any in-flight optimistic adds (PLAN §7). */
@@ -415,8 +532,10 @@ const checklistView = async (doc: Doc): Promise<HTMLElement> => {
     const doneCount = items.filter((item) => item.done).length;
     const total = items.length + (pending?.size ?? 0);
     const rows: Node[] = [
-      ...items.map((item) => itemRow(item)),
-      ...(pending ? [...pending.values()].map((text) => optimisticRow(text)) : []),
+      ...items.map((item) => itemRow(item, itemHandlers)),
+      ...(pending
+        ? [...pending.entries()].map(([tempId, text]) => optimisticRow(tempId, text))
+        : []),
     ];
     listZone.replaceChildren(
       ...(total > 0 ? [checklistHeader(doneCount, total, clearDone)] : []),
@@ -444,7 +563,7 @@ const checklistView = async (doc: Doc): Promise<HTMLElement> => {
     if (!text) return;
     input.value = '';
     // Optimistic add: the temp row shows instantly. pendingAdds is module-level,
-    // so a resync rebuild still shows it until the server echo confirms it.
+    // so a resync rebuild still shows it until the 201 swaps it for the real row.
     const tempId = `pending-${crypto.randomUUID()}`;
     const docPending = pendingAdds.get(doc.id) ?? new Map<string, string>();
     pendingAdds.set(doc.id, docPending);
@@ -455,10 +574,15 @@ const checklistView = async (doc: Doc): Promise<HTMLElement> => {
     }
     void api
       .createItem(doc.id, text)
-      .then(() => {
+      .then((item) => {
         docPending.delete(tempId);
         if (docPending.size === 0) pendingAdds.delete(doc.id);
-        resync(); // refetch: the committed item replaces the temp row
+        // B8: swap the temp row for the real row in place — no refetch.
+        markOwnMutation(`item:${item.id}`);
+        items.push(item);
+        const tempRow = listZone.querySelector<HTMLElement>(`[data-temp-id="${tempId}"]`);
+        if (tempRow) tempRow.replaceWith(itemRow(item, itemHandlers));
+        else renderItems(); // temp row already gone — local rebuild keeps DOM/model in sync
       })
       .catch((err) => {
         docPending.delete(tempId);
@@ -472,7 +596,15 @@ const checklistView = async (doc: Doc): Promise<HTMLElement> => {
   return element('div', { class: 'view-col checklist-view' }, listZone, form);
 };
 
-const itemRow = (item: Item): HTMLElement => {
+/** One checklist row. B8: toggle/delete commit in place via `handlers` —
+ *  the server echo is suppressed, so success costs no refetch. */
+const itemRow = (
+  item: Item,
+  handlers: {
+    onToggled: (item: Item, done: boolean) => void;
+    onDeleted: (item: Item) => void;
+  },
+): HTMLElement => {
   const checkbox = element('input', { type: 'checkbox' });
   checkbox.checked = item.done;
   const label = element(
@@ -495,9 +627,10 @@ const itemRow = (item: Item): HTMLElement => {
     if (queueIfOffline('PATCH', `/api/items/${encodeURIComponent(item.id)}`, { done })) {
       return; // the flipped state stays until the replay + resync confirms it
     }
+    markOwnMutation(`item:${item.id}`); // B8: suppress the echo
     void api
       .updateItem(item.id, { done })
-      .then(() => resync())
+      .then(() => handlers.onToggled(item, done))
       .catch((err) => {
         checkbox.checked = !done;
         label.classList.toggle('done', !done);
@@ -509,9 +642,10 @@ const itemRow = (item: Item): HTMLElement => {
       toast('Delete queued — syncs when online'); // row clears on the post-replay resync
       return;
     }
+    markOwnMutation(`item:${item.id}`); // B8: suppress the echo
     void api
       .deleteItem(item.id)
-      .then(() => resync())
+      .then(() => handlers.onDeleted(item))
       .catch((err) => reportError('Delete', err));
   });
   return row;
@@ -586,6 +720,10 @@ const startEvents = (): void => {
   eventStream?.close();
   eventStream = connectEvents({
     onEvent: (event) => {
+      // B8: skip echoes of our own recent mutations — the local UI is already
+      // correct (PLAN §14.1 D6). Events from other devices still resync.
+      const ownKey = 'itemId' in event ? `item:${event.itemId}` : `doc:${event.docId}`;
+      if (consumeOwnMutation(ownKey)) return;
       const route = parseRoute();
       // Refetch only what the current view can show (PLAN §7).
       if (route.name === 'list') return resync();
@@ -594,6 +732,8 @@ const startEvents = (): void => {
         location.hash = '#/'; // the doc went away — back to the list
         return;
       }
+      // B8: don't refetch into the field being edited (see isEditingDocFields).
+      if (isEditingDocFields()) return;
       resync();
     },
     onConnectionChange: (connected) => {

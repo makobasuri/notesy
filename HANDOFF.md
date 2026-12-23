@@ -146,7 +146,47 @@ would replace the cheap part; the expensive part (client interaction design)
 stays. **B9 is cancelled** per §14.1 (only runs if the verdict is
 server-bound).
 
-Next: B8 (client responsiveness) — awaiting the user's go at the B7 gate.
+Next: B8 — user gave the go 2026-12-23 (see below).
+
+## B8 — client responsiveness (v0.2, PLAN §14.1)
+
+**Status: implemented 2026-12-23; gate G4 (phone feel test) pending user.**
+All changes in `src/client/main.ts` (PLAN allowed `api.ts` "if a helper is
+cleaner" — none was needed).
+
+What changed, per PLAN §14.1 B8:
+
+- **Self-echo suppression** — `ECHO_SUPPRESS_MS = 5000`; module-level
+  `ownMutations` map (`item:<id>` / `doc:<id>` → sent-at ms). Marked at every
+  online mutation send site (item toggle/delete, item add on the 201 response,
+  clear-done deletes, doc autosave, private toggle, doc delete); the SSE
+  `onEvent` handler consumes and skips the resync on a match; stale entries
+  are pruned on each mark. Events from other devices still resync. The D6
+  trade-off (stale-until-next-event if the server diverged) is documented in
+  the code.
+- **In-place item updates, no refetch** — toggle flips the row's `done` class
+  and updates the progress chrome in place (`updateChrome`: progress text,
+  `<progress>` value/max, clear-done button text/appear/disappear; structural
+  cases fall back to `renderItems`, which is local-only). Delete removes the
+  row node + updates counts in place. Add swaps the temp row for the 201's
+  real row in place via `data-temp-id` (the API already returns the `Item`).
+  `resync()` remains only for other-device events, outbox flushes, SSE
+  reconnects, and clear-done failure paths (server divergence → refetch is
+  the truth).
+- **Parallel view fetches** — `docView` fetches doc + items with
+  `Promise.all`: one round-trip before the view renders (for notes the items
+  call returns `[]` — one wasted request, zero added latency).
+- **Don't refetch into the field you're editing** — `onEvent` skips the resync
+  while `.title-input` or `.note-editor` is focused; blur triggers a catch-up
+  resync (`scheduleResyncAfterEdit`) unless focus moved to another element
+  inside the view (a rebuild between mousedown and mouseup would swallow the
+  click). `doc.delete` events still navigate regardless of focus.
+
+Verify: `npm run check` exit 0 (33/33 tests). Manual acceptance (user — phone
+or devtools throttling; no browser automation per P9): toggling an item costs
+exactly one network request (the PATCH) and zero full-view rebuilds; deleting
+likewise; typing in a note produces no view rebuild between saves; a second
+browser tab still updates live.
 
 ## Read first
 

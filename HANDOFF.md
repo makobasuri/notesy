@@ -398,9 +398,28 @@ PLAN §5 audited item-by-item against the code:
   `safe.directory=*` and user.name/email are already set.
 - Node 26 + npm available; `node:sqlite` works without flags.
 - Harness/root-mapped files show up as `nobody:nobody` with ACL masks capping
-  `agent`/`nai` to read → server 500s with `SQLITE_READONLY` on writes; move
-  `data/notesy.db*` + `data/secret` aside (or chown) so the server user owns
-  fresh files (hit 2026-12-20; old files kept as `*.pre-permfix`).
+  `agent`/`nai` to read → server 500s with `SQLITE_READONLY` on writes.
+  **Recurred 2026-12-23** (user's B12 edit-text test) — refined picture: the
+  user's server process runs as **`nobody`** (only that uid can read
+  `data/secret` — 0600 + `mask::---` — and their run booted + authenticated,
+  so it must be the owner; root is ruled out because root can't hit
+  SQLITE_READONLY). Agent sessions run as `agent` (in group `nobody`).
+  `nobody`-owned 644 files are read-only to agent; `agent`-owned `-wal`/`-shm`
+  are read-only to `nobody` — and SQLite **recreates them 0644 on every
+  connection cycle** (a clean close deletes them), so chmods on them don't
+  stick across restarts. First write txn dies with SQLITE_READONLY even when
+  the main DB is owner-writable. Fix applied 2026-12-23: old DB set moved
+  aside (`*.pre-permfix2`; byte-copy backup at
+  `/tmp/opencode/notesy-db-backup-20261223.db`, md5-verified), content
+  restored as a fresh `agent`-owned `data/notesy.db` **chmod 664** (group
+  `nobody` via the setgid dir → both uids write), `-wal`/`-shm` deleted so
+  the user's server recreates them under its own uid. `data/secret` left
+  alone (the user's uid owns and can read it → sessions survive). **If
+  SQLITE_READONLY recurs:** `ls -la data/` + `getfacl`, then re-chmod the
+  trio 664 as owner, or move the DB set aside + restore a copy. Ideally one
+  uid owns a run cycle — mixed-uid restarts flip `-wal`/`-shm` ownership.
+  An agent-side boot test needs `NOTESY_SECRET=<throwaway>` (agent can't
+  read `data/secret`).
 
 ## Manual checklists
 

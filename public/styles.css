@@ -307,6 +307,25 @@ html, body {
   flex-shrink: 0;
 }
 .item .btn-delete { min-width: 44px; min-height: 44px; padding: 0; justify-content: center; }
+/* B14 (PLAN §14.5): drag handle — 44 px target; touch-action:none keeps the
+   page from scrolling under the dragging finger (dnd.ts owns the pointer). */
+.item .btn-drag {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  justify-content: center;
+  font-size: 1.15rem;
+  cursor: grab;
+  touch-action: none;
+}
+.item .btn-drag:hover { color: var(--accent); } /* not the ✕ danger red */
+/* B14: the lifted row while dragging — elevated above its siblings. */
+.item-lifted {
+  background: var(--panel-2);
+  border-radius: var(--radius);
+  outline: 1px solid var(--accent);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.45);
+}
 .item-spacer { width: 44px; flex-shrink: 0; }
 .item-text { flex: 1; overflow-wrap: anywhere; cursor: text; } /* B12: tappable to edit */
 .item-text.done { text-decoration: line-through; color: var(--muted); }

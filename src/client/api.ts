@@ -65,4 +65,10 @@ export const api = {
     }),
   deleteItem: (id: string) =>
     request<void>(`/api/items/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  /** B13/B14: bulk reorder — one atomic PATCH with the full ordered id list. */
+  reorderItems: (docId: string, ids: string[]) =>
+    request<void>(`/api/docs/${encodeURIComponent(docId)}/items/reorder`, {
+      method: 'PATCH',
+      body: JSON.stringify({ ids }),
+    }),
 };

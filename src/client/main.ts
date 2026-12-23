@@ -12,6 +12,7 @@
 import { api } from './api.js';
 import { connectEvents, type EventStream } from './sse.js';
 import { enqueueOutbox, flushOutbox, outboxCount } from './outbox.js';
+import { attachItemDrag } from './dnd.js';
 import type { CreateDocBody, Doc, Item, DocSummary, User } from '../shared/types.js';
 
 const appRoot = document.querySelector<HTMLElement>('#app')!;
@@ -667,13 +668,52 @@ const checklistView = (doc: Doc, initialItems: Item[]): HTMLElement => {
       });
   });
 
+  /** B14 (PLAN §14.5): a drag drop committed — reorder the local model to
+   *  match the DOM (dnd.ts already moved the rows), then send the ONE bulk
+   *  reorder PATCH (a single outbox entry when offline). On failure: restore
+   *  the pre-drag order + toast (per PLAN). */
+  const commitReorder = (ids: string[]): void => {
+    const before = [...items]; // array-order snapshot for the revert path
+    const byId = new Map(items.map((item) => [item.id, item]));
+    const known = new Set(ids);
+    items = [
+      ...ids
+        .map((id) => byId.get(id))
+        .filter((item): item is Item => item !== undefined),
+      ...before.filter((item) => !known.has(item.id)),
+    ];
+    const path = `/api/docs/${encodeURIComponent(doc.id)}/items/reorder`;
+    if (queueIfOffline('PATCH', path, { ids })) {
+      toast('Reorder queued — syncs when online');
+      return; // order stays until the replay; the flush resyncs (server = truth)
+    }
+    // B8 echo suppression: the items.reorder event carries no itemId, so
+    // onEvent keys it as `doc:<docId>` — mark that. Side effect: other
+    // doc-level events on this doc inside ECHO_SUPPRESS_MS are suppressed
+    // too (same trade-off class as D6).
+    markOwnMutation(`doc:${doc.id}`);
+    void api
+      .reorderItems(doc.id, ids)
+      .catch((err) => {
+        items = before;
+        renderItems(); // local rebuild: rows go back to the pre-drag order
+        reportError('Reorder', err);
+      });
+  };
+
+  // B14: long-press drag reordering. Delegated from the zone — the zone
+  // outlives every renderItems() row rebuild.
+  attachItemDrag(listZone, { onReorder: commitReorder });
+
   renderItems();
   return element('div', { class: 'view-col checklist-view' }, listZone, form);
 };
 
 /** One checklist row. B8: toggle/delete commit in place via `handlers` —
  *  the server echo is suppressed, so success costs no refetch. B12: tapping
- *  the text opens an inline editor (same in-place pattern, no refetch). */
+ *  the text opens an inline editor (same in-place pattern, no refetch).
+ *  B14: the ≡ handle enables long-press drag reordering (dnd.ts owns the
+ *  pointer mechanics; the commit goes through checklistView's commitReorder). */
 const itemRow = (
   item: Item,
   handlers: {
@@ -695,6 +735,20 @@ const itemRow = (
     { class: 'item', 'data-id': item.id },
     element('label', { class: 'item-check', title: 'Toggle done' }, checkbox),
     label,
+    // B14 (PLAN §14.5): ≡ drag handle left of the ✕ (user's suggestion);
+    // hold 300 ms to lift, drag to reorder. dnd.ts delegates the pointer
+    // events from the checklist zone — the button itself stays inert.
+    element(
+      'button',
+      {
+        class: 'btn btn-ghost btn-drag',
+        type: 'button',
+        'data-drag-handle': '',
+        title: 'Drag to reorder',
+        'aria-label': 'Drag to reorder',
+      },
+      '≡',
+    ),
     element('button', { class: 'btn btn-ghost btn-delete', title: 'Delete item' }, '✕'),
   );
   checkbox.addEventListener('change', () => {

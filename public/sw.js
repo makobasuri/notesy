@@ -14,12 +14,13 @@
  * network-first refreshes cached responses on every online load anyway.
  */
 
-const CACHE = 'notesy-shell-v3'; // v3: B11 responsive logo sizing (shell changed) (2026-12-23)
+const CACHE = 'notesy-shell-v4'; // v4: B14 drag-reorder UI (new /assets/dnd.js) (2026-12-23)
 
 const SHELL = [
   '/',
   '/styles.css',
   '/assets/main.js',
+  '/assets/dnd.js',
   '/manifest.webmanifest',
   '/icons/icon-192.png',
   '/icons/icon-512.png',

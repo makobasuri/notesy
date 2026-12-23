@@ -335,9 +335,12 @@ endpoint from the drag UI.
 Per PLAN §14.5 / D3 (native Pointer Events, no dragula, no new deps):
 
 - New `src/client/dnd.ts` (~190 lines, zero deps): delegated pointerdown on
-  `[data-drag-handle]` from the checklist zone; 300 ms hold (move > 10 px
-  before the hold elapses = cancel — scrolling, not holding) → lift
-  (`.item-lifted` + `navigator.vibrate(30)` when available);
+  `[data-drag-handle]` from the checklist zone; touch/pen hold 300 ms (move
+  > 10 px before the hold elapses = cancel — scrolling, not holding) → lift
+  (`.item-lifted` + `navigator.vibrate(30)` when available); **mouse lifts
+  immediately on press** (follow-up fix 2026-12-23: the hold+10 px tolerance
+  cancelled every natural press-and-drag on desktop — "doesnt seem to work
+  with the mouse"; desktop convention is press-drag, no hold);
   `setPointerCapture` on the handle so the drag survives the finger leaving
   the row; pointermove reorders live by comparing the pointer Y against
   sibling midpoints (DOM `insertBefore`); pointerup commits only when the id

@@ -1,8 +1,10 @@
 /**
  * B14 (PLAN §14.5, D3): dependency-free long-press drag reordering built on
  * native Pointer Events — pointer events ship in every target browser
- * (Chrome Android), so no drag library. Hold the ≡ handle for HOLD_MS to
- * "lift" a row, then move it among siblings by comparing the pointer's Y
+ * (Chrome Android), so no drag library. Touch/pen: hold the ≡ handle for
+ * HOLD_MS to "lift" a row (scroll safety + a deliberate-lift affordance);
+ * mouse: the row lifts immediately on press — the desktop convention is
+ * press-and-drag. Then move it among siblings by comparing the pointer's Y
  * against row midpoints. The DOM is live during the drag; on drop the
  * caller receives the final id order (already applied to the DOM) and
  * commits it with ONE bulk reorder PATCH.
@@ -20,7 +22,8 @@
 /** Hold duration before a row lifts (PLAN §14.5). */
 const HOLD_MS = 300;
 
-/** Pointer travel (px) that cancels the hold — the user is scrolling, not holding. */
+/** Pointer travel (px) that cancels the touch/pen hold — scrolling, not holding.
+ *  Mice lift immediately on press, so this never applies to them. */
 const HOLD_CANCEL_PX = 10;
 
 /** Drag-handle hook — itemRow marks its ≡ button with this attribute. */
@@ -176,7 +179,13 @@ export const attachItemDrag = (zone: HTMLElement, callbacks: ItemDragCallbacks):
     } catch {
       /* pointer already gone — this drag simply never lifts */
     }
-    holdTimer = window.setTimeout(lift, HOLD_MS);
+    // Mouse: press-and-drag is the desktop convention — lift now, no hold.
+    // Touch/pen keep the hold (scroll safety + deliberate-lift affordance).
+    if (ev.pointerType === 'mouse') {
+      lift();
+    } else {
+      holdTimer = window.setTimeout(lift, HOLD_MS);
+    }
   };
 
   // Delegated on the zone: it outlives every renderItems() row rebuild, and

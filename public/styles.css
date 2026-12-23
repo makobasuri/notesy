@@ -65,6 +65,8 @@ html, body {
   height: 1.05em;
   width: auto;
   vertical-align: -0.25em;
+  margin-right: -2px;
+  margin-left: -4px;
 }
 
 /* toasts (B4) — replace the old topbar status line; top-centre so they never

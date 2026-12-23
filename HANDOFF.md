@@ -259,7 +259,8 @@ scale(1.4) rendering; the knobs are `vertical-align` and `margin-right` on
 
 ## B12 — item text editing (v0.2, PLAN §14.4)
 
-**Status: implemented 2026-12-23; gate pending (user manual protocol).**
+**Status: implemented 2026-12-23; gate PASSED 2026-12-23** — user ran the
+edit-text flow and confirmed it works ("B12 works"), then gave the go for B13.
 
 Client (`src/client/main.ts` + `public/styles.css`), per PLAN §14.4 / D4:
 tapping `.item-text` swaps the span for an `<input class="item-edit">` in
@@ -290,6 +291,42 @@ Verify: `npm run check` exit 0 — 34/34 tests (33 + 1 new). Manual protocol
 text stays until replay + resync); error reverts + toast; the checkbox still
 toggles; an edit commit causes no full-view rebuild; a second tab still
 updates live.
+
+## B13 — reorder API (v0.2, PLAN §14.5)
+
+**Status: implemented 2026-12-23; gate = reviewer sign-off on D2 (free — no
+user phone test before B14).** Server-only; the drag UI is B14.
+
+Per PLAN §14.5 / decision D2 (one atomic bulk endpoint; per-item position
+PATCHes were rejected — N round-trips on a slow link, no atomicity, racy
+positions):
+
+- `src/shared/types.ts` — `ReorderItemsBody { ids: string[] }` and the SSE
+  event variant `{ type: 'items.reorder'; docId: string }` (types-only rule
+  unchanged).
+- `src/server/db.ts` — `reorderItems(db, docId, ids)`: checks `ids` is an
+  exact permutation of the doc's current item ids (length, set membership, no
+  duplicates), then assigns `position = index` to each inside one
+  `BEGIN`/`COMMIT` transaction (`raw.exec`), bumping `updated_at` like every
+  other item write. Returns `false` — writing nothing — on a non-permutation,
+  so a reorder is all-or-nothing (no partial writes).
+- `src/server/app.ts` — `PATCH /api/docs/:id/items/reorder`: session gate +
+  `canAccessDoc` (404, never 403); body validation (`ids` a non-empty array of
+  strings, ≤ 500 → else 400); publishes `items.reorder` and returns 204 on
+  success. Sits in the items block; no route conflict (distinct path shape
+  from `/api/docs/:id` and `/api/items/:id`).
+- `test/api.test.ts` — 4 new tests on a self-contained fixture (own in-memory
+  db + app with a recording hub + two users): permutation success (positions
+  0..n-1 + the `items.reorder` event), non-permutation set (missing / foreign
+  / duplicate id → 400, order unchanged), empty array → 400, and another user
+  reordering a private doc → 404 (§5.3).
+
+Verify: `npm run check` exit 0 — 38/38 tests (34 + 4 new). D2 shipped as
+specified; reviewer/user sign-off on the API shape is the remaining B13 gate
+(per §14.6 it is "free" — no phone test needed before B14). B14 note: the
+`items.reorder` event flows through the existing `onEvent` docId filter →
+resync automatically, so `sse.ts` needs no change; the client will call this
+endpoint from the drag UI.
 
 ## Read first
 

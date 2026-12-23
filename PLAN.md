@@ -599,7 +599,7 @@ a design decision above looks broken, stop and escalate — do not improvise.
 | # | Decision | Status | What could break it / reviewer question |
 | --- | --- | --- | --- |
 | D1 | No Rust/redb rewrite; fix the client interaction pattern instead (§14.1) | PROVISIONAL | Reopen only if B7 shows server-bound latency >100 ms p95 at idle. User/ruling at B7 gate. |
-| D2 | Bulk reorder endpoint `PATCH /api/docs/:id/items/reorder {ids}` + `items.reorder` SSE event | PROVISIONAL | Reviewer at B13 gate: alternative was per-item position PATCH (rejected: N round-trips, racy). |
+| D2 | Bulk reorder endpoint `PATCH /api/docs/:id/items/reorder {ids}` + `items.reorder` SSE event | SHIPPED (B13, 2026-12-23) — reviewer sign-off pending | Implemented as specified; alternative was per-item position PATCH (rejected: N round-trips, racy). |
 | D3 | Pointer-Events drag, no dragula dependency; 300 ms hold to lift | CONFIRMED 2026-12-23 | User chose native pointer events over dragula at the B10/G5 go. |
 | D4 | Tap item text → inline edit (Enter/blur commit, Esc cancel) | PROVISIONAL | Interaction taste; alternative is a dedicated edit button (more chrome, smaller targets). |
 | D5 | Document-delete `confirm()` stays; only clear-done loses its confirm | SUPERSEDED 2026-12-23 | User revised: both use the in-app `confirmDialog()`; no native confirm/alert left (HANDOFF B10 revision 2). |

@@ -457,10 +457,11 @@ const checklistView = (doc: Doc, initialItems: Item[]): HTMLElement => {
   let items = initialItems;
   const listZone = element('div', { class: 'checklist-zone' });
 
+  // No confirmation by design (PLAN §14.2, decision D5); the *document*
+  // delete confirm on the list view stays.
   const clearDone = (): void => {
     const done = items.filter((item) => item.done);
     if (done.length === 0) return;
-    if (!confirm(`Clear ${done.length} done item${done.length === 1 ? '' : 's'}?`)) return;
     if (!navigator.onLine) {
       done.forEach((item) =>
         enqueueOutbox('DELETE', `/api/items/${encodeURIComponent(item.id)}`, null),

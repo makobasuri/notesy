@@ -150,7 +150,8 @@ Next: B8 — user gave the go 2026-12-23 (see below).
 
 ## B8 — client responsiveness (v0.2, PLAN §14.1)
 
-**Status: implemented 2026-12-23; gate G4 (phone feel test) pending user.**
+**Status: implemented 2026-12-23; gate G4 PASSED 2026-12-23** — user on the
+phone: "yes, its much better".
 All changes in `src/client/main.ts` (PLAN allowed `api.ts` "if a helper is
 cleaner" — none was needed).
 
@@ -202,6 +203,17 @@ bumped to `notesy-shell-v2` (shell + icons changed). Icons verified: corners
 opaque #0d1017, face #7c9cff, byte-identical across two runs. B11 (responsive
 logo sizing) still pending its gate — the svg `width`/`height` attrs are
 untouched.
+
+## B10 — remove clear-done confirmation (v0.2, PLAN §14.2)
+
+**Status: implemented 2026-12-23; gate G5 (user click test) pending.**
+G4 passing accepted issue 1, which unblocked issue 2 per the §14 gate model.
+`src/client/main.ts` `clearDone()`: the `confirm(...)` line is deleted; the
+`done.length === 0` guard, offline queue path, toast, and `Promise.allSettled`
++ error toast are unchanged (a failed clear-done still resyncs — B8). PLAN §6
+had no confirmation mention (grepped), so nothing to drop there. The
+*document* delete `confirm()` on the list view stays (D5 — the user asked only
+about clear-done). Verify: `npm run check` exit 0 + manual click.
 
 ## Read first
 

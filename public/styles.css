@@ -30,6 +30,9 @@ html, body {
   display: flex;
   align-items: center;
   gap: 12px;
+  /* B11 defensive: worst case wraps *between* topbar groups, never inside the word */
+  flex-wrap: wrap;
+  row-gap: 4px;
   padding: calc(14px + env(safe-area-inset-top)) 16px 6px;
   max-width: 760px;
   margin: 0 auto;
@@ -39,6 +42,8 @@ html, body {
   margin: 0 0 5px 0;
   font-size: 2rem;
   font-weight: 700;
+  /* B11: the word never breaks — sizing absorbs the rest */
+  white-space: nowrap;
   background: linear-gradient(90deg, var(--accent), var(--accent-2));
   -webkit-background-clip: text;
   background-clip: text;
@@ -52,12 +57,16 @@ html, body {
 }
 
 .logo-mark {
-  /* face seats on the baseline like the "o" it replaces; the pen tip dips
-     ~3px below the line like a descender; margin keeps the pen clear of "tesy" */
+  /* B11: sized in em (no fixed px attrs, no transform scale) so the mark
+     tracks the word at any font scale — fixed pixels overflowed the topbar
+     on phones with large accessibility fonts. The face seats on the
+     baseline like the "o" it replaces; the pen tip dips just below the line
+     like a descender; margin keeps the pen clear of "tesy". */
+  height: 1.05em;
+  width: auto;
   margin-right: 3px;
   margin-left: 1px;
-  vertical-align: -3.5px;
-  transform: scale(1.4);
+  vertical-align: -0.12em;
 }
 
 /* toasts (B4) — replace the old topbar status line; top-centre so they never

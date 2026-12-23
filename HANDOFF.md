@@ -52,11 +52,12 @@ the v0.2 gate cycle unless the user wants it separately.
 
 ## B7 — perf diagnosis (v0.2, PLAN §14.1)
 
-**Status: local sanity run DONE (2026-12-22); NAS runs pending — the
-execution sandbox cannot reach the NAS, so the commands below are handed to
-the user (per the B7 prompt: state explicitly, do not guess results).**
+**Status: COMPLETE (2026-12-23).** Local sanity run + both NAS probe runs
+recorded; verdict written below. Outstanding (for the record only, does not
+change the verdict): the user's one-liner on which actions feel laggiest on
+the phone.
 
-### Local sanity run (this sandbox, throwaway server + scratch DB, n=15)
+### Local sanity run (sandbox, throwaway server + scratch DB, 2026-12-22, n=15)
 
 ```
 Notesy perf probe — http://127.0.0.1:3799 (n=15)
@@ -77,43 +78,75 @@ Probe exited 0. Matches the PLAN §14.8 baseline (reads ~1 ms, SSE echo p50
 per-action cost. The probe creates one throwaway checklist doc and deletes
 it; the scratch server/DB were deleted afterwards.
 
-### NAS runs (user performs — paste the output back)
+### NAS runs (user-provided 2026-12-23)
 
-a) **Server baseline, on the NAS itself** (host or container):
+Baseline run on the NAS itself against `http://127.0.0.1:3717`; tailscale
+path from another machine on the tailnet (not the phone — phone-side RTTs
+may differ).
 
-```sh
-node scripts/perf-probe.mjs --base http://127.0.0.1:3717 \
-  --user <their-user> --pass <their-pass> --n 15
+**NAS baseline (server at idle):**
+
+```
+Notesy perf probe — http://127.0.0.1:3717 (n=15)
+  GET /api/health                    p50 2 ms | p95 60 ms | max 60 ms (n=15)
+  GET /styles.css                    p50 1 ms | p95 2 ms | max 2 ms (n=15)
+  POST /api/login                    p50 68 ms | p95 68 ms | max 68 ms (n=1)
+  POST /api/docs (setup)             p50 7 ms | p95 7 ms | max 7 ms (n=1)
+  GET /api/docs                      p50 2 ms | p95 3 ms | max 3 ms (n=15)
+  GET /api/docs/:id/items            p50 2 ms | p95 2 ms | max 2 ms (n=15)
+  POST item (create)                 p50 4 ms | p95 4 ms | max 4 ms (n=5)
+  PATCH item (toggle)                p50 4 ms | p95 4 ms | max 4 ms (n=5)
+  DELETE item                        p50 3 ms | p95 4 ms | max 4 ms (n=5)
+  SSE echo (mutate -> item.upsert)   p50 10 ms | p95 19 ms | max 19 ms (n=6)
 ```
 
-If node isn't on the NAS host, run it inside the container:
+**Tailscale-serve path (`https://debianas.tailc2b902.ts.net:7443`):**
 
-```sh
-docker compose cp scripts/perf-probe.mjs notesy:/tmp/
-docker compose exec notesy node /tmp/perf-probe.mjs \
-  --base http://127.0.0.1:3717 --user <their-user> --pass <their-pass> --n 15
+```
+Notesy perf probe — https://debianas.tailc2b902.ts.net:7443 (n=15)
+  GET /api/health                    p50 7 ms | p95 152 ms | max 152 ms (n=15)
+  GET /styles.css                    p50 5 ms | p95 13 ms | max 13 ms (n=15)
+  POST /api/login                    p50 76 ms | p95 76 ms | max 76 ms (n=1)
+  POST /api/docs (setup)             p50 11 ms | p95 11 ms | max 11 ms (n=1)
+  GET /api/docs                      p50 6 ms | p95 95 ms | max 95 ms (n=15)
+  GET /api/docs/:id/items            p50 5 ms | p95 13 ms | max 13 ms (n=15)
+  POST item (create)                 p50 8 ms | p95 9 ms | max 9 ms (n=5)
+  PATCH item (toggle)                p50 8 ms | p95 8 ms | max 8 ms (n=5)
+  DELETE item                        p50 6 ms | p95 7 ms | max 7 ms (n=5)
+  SSE echo (mutate -> item.upsert)   p50 9 ms | p95 24 ms | max 24 ms (n=6)
 ```
 
-b) **Tailscale-serve path, from any machine on the tailnet:**
+**Phone-feel line: PENDING** — asked the user which actions feel laggiest;
+not yet provided.
 
-```sh
-node scripts/perf-probe.mjs --base https://<host>.<tailnet>.ts.net \
-  --user <their-user> --pass <their-pass> --n 15
-```
+### Verdict — client-bound (not server-bound); B8 is the fix; D1 confirmed
 
-Caveat: tailscale's cert may need the tailnet CA for node's fetch — if TLS
-verification fails, run the probe from the phone's browser devtools instead,
-or use the tailscale IP and accept the caveat. Report whichever path worked;
-do not fabricate. Also record **one line from the user: which actions feel
-laggiest on the phone.**
+Decision rule (PLAN §14.1): server-bound only if item writes or reads exceed
+**100 ms p95 on the NAS baseline at idle**. Measured: reads p95 ≤ 3 ms, item
+writes p95 ≤ 4 ms, SSE echo p95 19 ms — over an order of magnitude below the
+threshold.
 
-### Verdict — PENDING (needs the two NAS tables + the phone-feel line)
+- **Server:** fast at idle on the NAS (reads 2 ms, writes 3–4 ms p50). The
+  lone 60 ms health sample (p50 2 ms) is a one-off hiccup (GC/WAL/container),
+  not a trend.
+- **Network:** per-action cost over tailscale is single-digit ms at the
+  median (writes p50 6–8 ms, SSE echo p50 9 ms — essentially the same as on
+  the NAS), so the wire is not the dominant cost either. There are occasional
+  tail spikes (health p95 152 ms, docs list p95 95 ms) — the tailscale-serve
+  path stalls sometimes, but not per action; worth watching, not the lever.
+- **Client:** matches the PLAN §14.1 analysis — the lag is the interaction
+  pattern: every mutation costs 2+ round-trips (mutation + self-echo →
+  full-view refetch → `replaceChildren` rebuild), typing refetches into the
+  field being edited, and checklist toggles rebuild the whole view. These are
+  exactly what B8 fixes (self-echo suppression, in-place updates, parallel
+  fetches, skip-refetch-while-editing).
 
-Decision rule (PLAN §14.1): if item writes or reads are **>100 ms p95 on the
-NAS baseline at idle** → "server-bound — D1 re-check needed" and stop before
-B8/B9. Otherwise the likely verdict is **network/client-bound**, which
-confirms B8 (client responsiveness fixes) as the next batch — B8 still waits
-for the user's go at the B7 gate.
+**D1 (no Rust/redb rewrite) confirmed by these numbers** — a backend swap
+would replace the cheap part; the expensive part (client interaction design)
+stays. **B9 is cancelled** per §14.1 (only runs if the verdict is
+server-bound).
+
+Next: B8 (client responsiveness) — awaiting the user's go at the B7 gate.
 
 ## Read first
 

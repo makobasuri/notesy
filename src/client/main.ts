@@ -363,13 +363,23 @@ const docCard = (doc: DocSummary): HTMLElement => {
   });
   card.querySelector('.btn-delete')?.addEventListener('click', (ev) => {
     ev.stopPropagation();
-    if (!confirm('Delete this document?')) return;
-    if (queueIfOffline('DELETE', `/api/docs/${encodeURIComponent(doc.id)}`, null)) {
-      toast('Delete queued — syncs when online'); // card clears on the post-replay resync
-      return;
-    }
-    markOwnMutation(`doc:${doc.id}`); // B8: suppress the echo; render() below is the truth
-    void api.deleteDoc(doc.id).then(render).catch((err) => reportError('Delete', err));
+    // In-app confirmation (user decision 2026-12-23 — same dialog as
+    // clear-done; D5's native confirm() is retired). showModal() makes the
+    // dialog modal, so a second ✕ tap can't open a second dialog.
+    void confirmDialog('Delete this document?', { confirm: 'Delete', cancel: 'Cancel' }).then(
+      (confirmed) => {
+        if (!confirmed) return;
+        if (queueIfOffline('DELETE', `/api/docs/${encodeURIComponent(doc.id)}`, null)) {
+          toast('Delete queued — syncs when online'); // card clears on the post-replay resync
+          return;
+        }
+        markOwnMutation(`doc:${doc.id}`); // B8: suppress the echo; render() below is the truth
+        void api
+          .deleteDoc(doc.id)
+          .then(render)
+          .catch((err) => reportError('Delete', err));
+      },
+    );
   });
   return card;
 };
@@ -507,8 +517,7 @@ const checklistView = (doc: Doc, initialItems: Item[]): HTMLElement => {
   const listZone = element('div', { class: 'checklist-zone' });
 
   // Confirmation: the minimal in-app dialog (user decision 2026-12-23 — the
-  // native confirm() was rejected as alert-like). The *document* delete
-  // confirm on the list view is still native (D5; user asked about switching).
+  // native confirm() was rejected as alert-like; doc delete uses it too).
   const clearDone = (): void => {
     const done = items.filter((item) => item.done);
     if (done.length === 0) return;

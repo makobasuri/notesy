@@ -224,6 +224,12 @@ nodes. PLAN §6 had no confirmation mention (grepped). The *document* delete
 `confirm()` on the list view is still native (D5); the user was asked whether
 to switch it to the in-app dialog too — pending their answer. Verify:
 `npm run check` exit 0 + manual click.
+**Revision 2 (2026-12-23):** the user asked for the same dialog on doc
+delete — the list-view `✕` now confirms through `confirmDialog()` ("Delete
+this document?" — Delete/Cancel) instead of the native `confirm()`. D5 is
+therefore fully retired: no native confirm/alert left in the client (grepped).
+showModal() modality prevents stacked dialogs. Verify: `npm run check` +
+manual click on a doc card.
 
 ## Read first
 

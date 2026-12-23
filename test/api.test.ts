@@ -11,6 +11,8 @@ import { buildApp } from '../src/server/app.js';
 import { openDb, type Db } from '../src/server/db.js';
 import * as store from '../src/server/db.js';
 import { SESSION_COOKIE, hashPassword, newSalt } from '../src/server/auth.js';
+import type { ServerEvent } from '../src/shared/types.js';
+import type { EventHub } from '../src/server/events.js';
 
 const USERNAME = 'contract';
 const PASSWORD = 'contract-password';
@@ -278,4 +280,170 @@ test('content-type parameters are accepted (charset etc.)', async () => {
     body: JSON.stringify({ kind: 'note', title: 'params ok' }),
   });
   assert.equal(res.status, 201);
+});
+
+// --- B13: reorder API (PLAN §14.5) ---
+// Self-contained fixture: its own in-memory db + app with a recording hub and
+// two users, so the published `items.reorder` event and the private-doc 404
+// rule can be asserted without touching the shared suite's app/hub.
+
+const REORDER_PASSWORD = 'reorder-password';
+
+interface ReorderFixture {
+  db: Db;
+  app: ReturnType<typeof buildApp>;
+  events: ServerEvent[];
+  /** Creates the user (if needed is assumed fresh db) and returns a cookie. */
+  cookie: (username: string) => Promise<string>;
+}
+
+const reorderFixture = (): ReorderFixture => {
+  const rdb = openDb(':memory:');
+  const events: ServerEvent[] = [];
+  const hub: EventHub = {
+    publish: (event) => {
+      events.push(event);
+    },
+    subscribe: () => () => {},
+  };
+  const rapp = buildApp({ db: rdb, secret: 'test-secret', hub });
+  const cookie = async (username: string): Promise<string> => {
+    const salt = newSalt();
+    store.createUser(rdb, {
+      username,
+      pwHash: hashPassword(REORDER_PASSWORD, salt),
+      pwSalt: salt,
+    });
+    const res = await rapp.request('/api/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username, password: REORDER_PASSWORD }),
+    });
+    assert.equal(res.status, 200);
+    return sessionCookieFrom(res);
+  };
+  return { db: rdb, app: rapp, events, cookie };
+};
+
+/** Creates a checklist doc with `texts` items (positions 0..n-1); returns ids. */
+const createListWith = async (
+  fixture: ReorderFixture,
+  cookie: string,
+  title: string,
+  texts: string[],
+  options: { private?: boolean } = {},
+): Promise<{ docId: string; ids: string[] }> => {
+  const docRes = await fixture.app.request('/api/docs', {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      kind: 'checklist',
+      title,
+      private: options.private ?? false,
+    }),
+  });
+  assert.equal(docRes.status, 201);
+  const doc = (await body(docRes)) as { id: string };
+  const ids: string[] = [];
+  for (const text of texts) {
+    const itemRes = await fixture.app.request(`/api/docs/${doc.id}/items`, {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ text }),
+    });
+    assert.equal(itemRes.status, 201);
+    ids.push(((await body(itemRes)) as { id: string }).id);
+  }
+  return { docId: doc.id, ids };
+};
+
+const reorder = async (
+  fixture: ReorderFixture,
+  cookie: string,
+  docId: string,
+  ids: unknown,
+): Promise<Response> =>
+  fixture.app.request(`/api/docs/${docId}/items/reorder`, {
+    method: 'PATCH',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ ids }),
+  });
+
+test('reorder: a bulk permutation repositions items and publishes items.reorder (B13)', async () => {
+  const fixture = reorderFixture();
+  try {
+    const alice = await fixture.cookie('alice');
+    const { docId, ids } = await createListWith(fixture, alice, 'Errands', ['A', 'B', 'C']);
+
+    const res = await reorder(fixture, alice, docId, [ids[2], ids[0], ids[1]]); // C, A, B
+    assert.equal(res.status, 204);
+
+    const listRes = await fixture.app.request(`/api/docs/${docId}/items`, {
+      headers: { cookie: alice },
+    });
+    const items = (await body(listRes)) as Array<{ text: string; position: number }>;
+    assert.deepEqual(items.map((i) => i.text), ['C', 'A', 'B']);
+    assert.deepEqual(items.map((i) => i.position), [0, 1, 2]);
+
+    assert.ok(
+      fixture.events.some((e) => e.type === 'items.reorder' && e.docId === docId),
+      'expected an items.reorder event',
+    );
+  } finally {
+    fixture.db.close();
+  }
+});
+
+test('reorder: an id set that is not an exact permutation → 400, order unchanged (B13)', async () => {
+  const fixture = reorderFixture();
+  try {
+    const alice = await fixture.cookie('alice');
+    const { docId, ids } = await createListWith(fixture, alice, 'Errands', ['A', 'B', 'C']);
+
+    // missing an item
+    assert.equal((await reorder(fixture, alice, docId, [ids[0], ids[1]])).status, 400);
+    // foreign id
+    assert.equal((await reorder(fixture, alice, docId, [ids[0], ids[1], 'nope'])).status, 400);
+    // duplicate id
+    assert.equal((await reorder(fixture, alice, docId, [ids[0], ids[0], ids[1]])).status, 400);
+
+    const listRes = await fixture.app.request(`/api/docs/${docId}/items`, {
+      headers: { cookie: alice },
+    });
+    const items = (await body(listRes)) as Array<{ text: string }>;
+    assert.deepEqual(items.map((i) => i.text), ['A', 'B', 'C']);
+  } finally {
+    fixture.db.close();
+  }
+});
+
+test('reorder: an empty ids array → 400 (B13)', async () => {
+  const fixture = reorderFixture();
+  try {
+    const alice = await fixture.cookie('alice');
+    const { docId } = await createListWith(fixture, alice, 'Errands', ['A']);
+    assert.equal((await reorder(fixture, alice, docId, [])).status, 400);
+  } finally {
+    fixture.db.close();
+  }
+});
+
+test('reorder: another user cannot reorder a private doc → 404 (B13)', async () => {
+  const fixture = reorderFixture();
+  try {
+    const alice = await fixture.cookie('alice');
+    const bob = await fixture.cookie('bob');
+    const { docId, ids } = await createListWith(
+      fixture,
+      alice,
+      'Secret',
+      ['A', 'B'],
+      { private: true },
+    );
+
+    // bob cannot see the doc; reorder must 404 (never 403), per PLAN §5.3
+    assert.equal((await reorder(fixture, bob, docId, [ids[1], ids[0]])).status, 404);
+  } finally {
+    fixture.db.close();
+  }
 });

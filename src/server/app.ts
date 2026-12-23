@@ -37,6 +37,7 @@ import type {
   UpdateDocBody,
   CreateItemBody,
   UpdateItemBody,
+  ReorderItemsBody,
   LoginBody,
 } from '../shared/types.js';
 
@@ -74,6 +75,9 @@ const SECURITY_HEADERS: Record<string, string> = {
 
 /** PLAN §5.6: body size cap on JSON routes. */
 const MAX_JSON_BODY_BYTES = 64 * 1024;
+
+/** B13 (PLAN §14.5): cap on ids in a single reorder call. */
+const MAX_REORDER_IDS = 500;
 
 /**
  * PLAN §5.5: JSON bodies must arrive as `application/json` — a cross-origin
@@ -331,6 +335,29 @@ export function buildApp(deps: AppDeps): Hono<AppEnv> {
     if (!item) return notFound(c);
     hub.publish({ type: 'item.upsert', docId, itemId: item.id });
     return c.json(item, 201);
+  });
+
+  // B13 (PLAN §14.5): bulk reorder — one atomic PATCH carrying the full ordered
+  // id list (decision D2: per-item position PATCHes were rejected — N round-trips
+  // on a slow link, no atomicity, racy positions).
+  app.patch('/api/docs/:id/items/reorder', async (c) => {
+    const docId = c.req.param('id');
+    if (!canAccessDoc(store.getDoc(db, docId), c.get('user').id)) return notFound(c);
+    const body = await readJsonBody<ReorderItemsBody>(c);
+    const ids = body?.ids;
+    if (
+      !Array.isArray(ids) ||
+      ids.length === 0 ||
+      ids.length > MAX_REORDER_IDS ||
+      !ids.every((id) => typeof id === 'string')
+    ) {
+      return c.json({ error: 'ids must be a non-empty array of strings (max 500)' }, 400);
+    }
+    if (!store.reorderItems(db, docId, ids)) {
+      return c.json({ error: 'ids must be an exact permutation of the doc items' }, 400);
+    }
+    hub.publish({ type: 'items.reorder', docId });
+    return c.body(null, 204);
   });
 
   app.patch('/api/items/:id', async (c) => {

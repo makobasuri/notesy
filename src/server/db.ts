@@ -351,6 +351,41 @@ export const updateItem = (db: Db, id: string, patch: ItemPatch): Item | null =>
 export const deleteItem = (db: Db, id: string): boolean =>
   changedRows(db.raw.prepare('DELETE FROM items WHERE id = ?').run(id)) > 0;
 
+/**
+ * B13 (PLAN §14.5): bulk reorder. Assigns `position = index` to each id inside
+ * one transaction. Returns false — writing nothing — when `ids` is not an exact
+ * permutation of the doc's current item ids, so a reorder is all-or-nothing
+ * (no partial writes). `updated_at` is bumped like every other item write
+ * (the applyPatch convention).
+ */
+export const reorderItems = (db: Db, docId: string, ids: string[]): boolean => {
+  const currentIds = (
+    db.raw
+      .prepare('SELECT id FROM items WHERE doc_id = ?')
+      .all(docId) as unknown as Array<{ id: string }>
+  ).map((row) => row.id);
+  if (ids.length !== currentIds.length) return false;
+  const current = new Set(currentIds);
+  const seen = new Set<string>();
+  for (const id of ids) {
+    if (!current.has(id) || seen.has(id)) return false; // foreign id or duplicate
+    seen.add(id);
+  }
+  const now = Date.now();
+  const step = db.raw.prepare(
+    'UPDATE items SET position = ?, updated_at = ? WHERE id = ? AND doc_id = ?',
+  );
+  db.raw.exec('BEGIN');
+  try {
+    ids.forEach((id, position) => step.run(position, now, id, docId));
+    db.raw.exec('COMMIT');
+  } catch (err) {
+    db.raw.exec('ROLLBACK');
+    throw err;
+  }
+  return true;
+};
+
 /** Parent doc id of an item — item routes enforce visibility via this. */
 export const getDocIdForItem = (db: Db, itemId: string): string | null =>
   oneRow<{ doc_id: string }>(

@@ -87,6 +87,11 @@ export interface UpdateItemBody {
   done?: boolean;
 }
 
+/** B13 (PLAN §14.5): bulk reorder — a complete, ordered id list for a doc. */
+export interface ReorderItemsBody {
+  ids: string[];
+}
+
 // --- SSE event envelope (batch 3) ---
 // Events carry ids only; clients refetch the affected doc (see PLAN.md §7).
 
@@ -94,7 +99,8 @@ export type ServerEvent =
   | { type: 'doc.upsert'; docId: string }
   | { type: 'doc.delete'; docId: string }
   | { type: 'item.upsert'; docId: string; itemId: string }
-  | { type: 'item.delete'; docId: string; itemId: string };
+  | { type: 'item.delete'; docId: string; itemId: string }
+  | { type: 'items.reorder'; docId: string };
 
 export interface ApiError {
   error: string;

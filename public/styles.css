@@ -330,3 +330,36 @@ html, body {
   .title-row { flex-wrap: wrap; }
   .save-indicator { min-width: 0; }
 }
+
+/* --- minimal in-app confirm dialog (user decision 2026-12-23) ---
+   The native confirm() was rejected as alert-like; this is a themed <dialog>
+   modal. The dialog element itself stays transparent/padding-less so a click
+   landing on it is always a backdrop click (the card swallows the inside). */
+.confirm-dialog {
+  border: none;
+  padding: 0;
+  background: transparent;
+  max-width: min(92vw, 21rem);
+  color: var(--text);
+}
+.confirm-dialog::backdrop { background: rgb(0 0 0 / 0.55); }
+.confirm-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 10px 34px rgb(0 0 0 / 0.5);
+  padding: 18px 18px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.confirm-message { margin: 0; line-height: 1.45; }
+.confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.confirm-actions .btn { min-height: 44px; } /* plan's tap-target rule */
+@media (prefers-reduced-motion: no-preference) {
+  .confirm-dialog[open] .confirm-card { animation: confirm-in 150ms ease-out; }
+}
+@keyframes confirm-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}

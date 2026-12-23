@@ -116,6 +116,55 @@ const reportError = (action: string, err: unknown): void =>
   toast(`${action} failed: ${(err as Error).message}`, 'error');
 
 /**
+ * Minimal in-app confirmation (user decision 2026-12-23): a themed <dialog>
+ * modal instead of the native confirm() — the browser-chrome "alert" look is
+ * what the user rejected. Resolves true on confirm, false on cancel, Escape,
+ * or a backdrop click. showModal() gives the focus trap + top layer for free;
+ * the browser returns focus to the invoker when the dialog closes.
+ */
+const confirmDialog = (
+  message: string,
+  labels: { confirm: string; cancel: string },
+): Promise<boolean> =>
+  new Promise((resolve) => {
+    const dialog = element('dialog', { class: 'confirm-dialog' });
+    const confirmButton = element(
+      'button', { class: 'btn btn-accent', type: 'button' }, labels.confirm,
+    );
+    const cancelButton = element(
+      'button', { class: 'btn btn-ghost', type: 'button' }, labels.cancel,
+    );
+    dialog.append(
+      element(
+        'div',
+        { class: 'confirm-card' },
+        element('p', { class: 'confirm-message' }, message),
+        element('div', { class: 'confirm-actions' }, cancelButton, confirmButton),
+      ),
+    );
+    const finish = (result: boolean): void => {
+      dialog.close();
+      dialog.remove();
+      resolve(result);
+    };
+    confirmButton.addEventListener('click', () => finish(true));
+    cancelButton.addEventListener('click', () => finish(false));
+    // Escape fires the native 'cancel' event — route it through finish().
+    dialog.addEventListener('cancel', (ev) => {
+      ev.preventDefault();
+      finish(false);
+    });
+    // A click landing on the dialog element itself is a backdrop click (the
+    // card swallows everything inside it).
+    dialog.addEventListener('click', (ev) => {
+      if (ev.target === dialog) finish(false);
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+    confirmButton.focus();
+  });
+
+/**
  * Offline gate (B5, PLAN §7): queue the mutation instead of sending when the
  * browser is offline; returns true when it was queued. navigator.onLine is
  * the best-effort signal (P6) — the airplane-mode device test is this path.
@@ -457,34 +506,47 @@ const checklistView = (doc: Doc, initialItems: Item[]): HTMLElement => {
   let items = initialItems;
   const listZone = element('div', { class: 'checklist-zone' });
 
-  // No confirmation by design (PLAN §14.2, decision D5); the *document*
-  // delete confirm on the list view stays.
+  // Confirmation: the minimal in-app dialog (user decision 2026-12-23 — the
+  // native confirm() was rejected as alert-like). The *document* delete
+  // confirm on the list view is still native (D5; user asked about switching).
   const clearDone = (): void => {
     const done = items.filter((item) => item.done);
     if (done.length === 0) return;
-    if (!navigator.onLine) {
-      done.forEach((item) =>
-        enqueueOutbox('DELETE', `/api/items/${encodeURIComponent(item.id)}`, null),
-      );
-      renderConn();
-      toast(
-        `${done.length} delete${done.length === 1 ? '' : 's'} queued — syncs when online`,
-      );
-      return;
-    }
-    done.forEach((item) => markOwnMutation(`item:${item.id}`));
-    void Promise.allSettled(done.map((item) => api.deleteItem(item.id))).then((results) => {
-      const failure = results.find(
-        (result): result is PromiseRejectedResult => result.status === 'rejected',
-      );
-      if (failure) {
-        reportError('Clear done', failure.reason);
-        resync(); // some deletes failed — the server is the truth again
+    void confirmDialog(`Clear ${done.length} done item${done.length === 1 ? '' : 's'}?`, {
+      confirm: 'Clear',
+      cancel: 'Keep',
+    }).then((confirmed) => {
+      if (!confirmed) return;
+      if (!navigator.onLine) {
+        done.forEach((item) =>
+          enqueueOutbox('DELETE', `/api/items/${encodeURIComponent(item.id)}`, null),
+        );
+        renderConn();
+        toast(
+          `${done.length} delete${done.length === 1 ? '' : 's'} queued — syncs when online`,
+        );
         return;
       }
-      const doneIds = new Set(done.map((item) => item.id));
-      items = items.filter((item) => !doneIds.has(item.id));
-      renderItems(); // local rebuild: done rows gone, no refetch (B8)
+      done.forEach((item) => markOwnMutation(`item:${item.id}`));
+      void Promise.allSettled(done.map((item) => api.deleteItem(item.id))).then((results) => {
+        const failure = results.find(
+          (result): result is PromiseRejectedResult => result.status === 'rejected',
+        );
+        if (failure) {
+          reportError('Clear done', failure.reason);
+          resync(); // some deletes failed — the server is the truth again
+          return;
+        }
+        if (!listZone.isConnected) {
+          // the view was rebuilt while the dialog was open (unlike the native
+          // confirm() this one doesn't block events) — refetch the truth
+          resync();
+          return;
+        }
+        const doneIds = new Set(done.map((item) => item.id));
+        items = items.filter((item) => !doneIds.has(item.id));
+        renderItems(); // local rebuild: done rows gone, no refetch (B8)
+      });
     });
   };
 

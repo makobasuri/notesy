@@ -204,16 +204,26 @@ opaque #0d1017, face #7c9cff, byte-identical across two runs. B11 (responsive
 logo sizing) still pending its gate — the svg `width`/`height` attrs are
 untouched.
 
-## B10 — remove clear-done confirmation (v0.2, PLAN §14.2)
+## B10 — clear-done confirmation (v0.2, PLAN §14.2, revised by user)
 
-**Status: implemented 2026-12-23; gate G5 (user click test) pending.**
+**Status: implemented 2026-12-23 (two commits); gate G5 pending.**
 G4 passing accepted issue 1, which unblocked issue 2 per the §14 gate model.
-`src/client/main.ts` `clearDone()`: the `confirm(...)` line is deleted; the
-`done.length === 0` guard, offline queue path, toast, and `Promise.allSettled`
-+ error toast are unchanged (a failed clear-done still resyncs — B8). PLAN §6
-had no confirmation mention (grepped), so nothing to drop there. The
-*document* delete `confirm()` on the list view stays (D5 — the user asked only
-about clear-done). Verify: `npm run check` exit 0 + manual click.
+PLAN §14.2 said to delete the clear-done `confirm()` entirely — the user then
+revised (2026-12-23): they *do* want confirmation, "but no alert" — a minimal
+yes/no dialog that feels in-app. Shipped: `confirmDialog()` in
+`src/client/main.ts` — a themed `<dialog>` modal (`showModal()`: focus trap +
+top layer; Escape / backdrop click / cancel → false; confirm → true; subtle
+entry animation gated on `prefers-reduced-motion`; styles in
+`public/styles.css`, no inline styles per the user rule; 44 px buttons).
+`clearDone()` asks through it ("Clear N done item(s)?" — Clear/Keep); the
+offline queue path, toasts, `Promise.allSettled` + error toast, and B8's
+in-place rebuild are unchanged, plus a stale-view guard: unlike the blocking
+native confirm(), the in-app dialog lets events arrive while open — if the
+view was rebuilt meanwhile, clear-done refetches instead of touching detached
+nodes. PLAN §6 had no confirmation mention (grepped). The *document* delete
+`confirm()` on the list view is still native (D5); the user was asked whether
+to switch it to the in-app dialog too — pending their answer. Verify:
+`npm run check` exit 0 + manual click.
 
 ## Read first
 

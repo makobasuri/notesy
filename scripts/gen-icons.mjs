@@ -2,11 +2,9 @@
  * Notesy PWA icon generator.
  *
  * Rasterizes scripts/logo.svg — the smiley-with-pen mark — into the PWA icons
- * in public/icons/. logo.svg is the icon variant: its face circle carries the
- * pen's #0d1017 outline so the mark stays legible on a transparent background.
- * The in-app logo in index.html is the same mark WITHOUT that circle outline —
- * the two intentionally differ. There is no background rectangle, so every
- * icon is exported with a transparent background.
+ * in public/icons/. The icons are painted on the app's near-black background
+ * (#0d1017, user decision 2026-12-23); earlier exports were transparent.
+ * The in-app logo in index.html is the same mark (unified 2026-12-23).
  *
  * Requires `rsvg-convert` (librsvg) on PATH. The logo is framed in two square
  * viewBoxes, both centered on its content bounding box:
@@ -31,6 +29,25 @@ const outDir = join(scriptDir, '..', 'public', 'icons');
 const reframe = (svg, viewBox) =>
   svg.replace(/viewBox="[^"]*"/, `viewBox="${viewBox}"`);
 
+/** Inkscape exports carry editor metadata — sodipodi/inkscape-namespaced
+ *  elements and attributes that rsvg-convert's namespace-aware XML parser
+ *  rejects when the prefixes aren't declared (Inkscape 1.x saves do this).
+ *  Strip it so the generator tolerates any Inkscape save of logo.svg. */
+const stripEditorMetadata = (svg) =>
+  svg
+    .replace(/<sodipodi:namedview[\s\S]*?\/>/g, '')
+    .replace(/<defs[\s\S]*?\/>/g, '')
+    .replace(/\s+sodipodi:[a-zA-Z]+="[^"]*"/g, '')
+    .replace(/\s+inkscape:[a-zA-Z-]+="[^"]*"/g, '');
+
+/** Paint the app's near-black background behind the mark, filling the whole
+ *  target viewBox (user decision 2026-12-23 — dark icon background). */
+const withBackground = (svg, viewBox) => {
+  const [x, y, width, height] = viewBox.split(/\s+/).map(Number);
+  const rect = `<rect x="${x}" y="${y}" width="${width}" height="${height}" fill="#0d1017"/>`;
+  return svg.replace(/<svg[^>]*>/, (match) => `${match}${rect}`);
+};
+
 const TARGETS = [
   { name: 'icon-192', size: 192, viewBox: '-2.6 -4.45 44 44' },
   { name: 'icon-512', size: 512, viewBox: '-2.6 -4.45 44 44' },
@@ -38,11 +55,11 @@ const TARGETS = [
 ];
 
 mkdirSync(outDir, { recursive: true });
-const logo = readFileSync(logoPath, 'utf8');
+const logo = stripEditorMetadata(readFileSync(logoPath, 'utf8'));
 
 for (const { name, size, viewBox } of TARGETS) {
   const tmpSvg = join(tmpdir(), `notesy-icon-${name}.svg`);
-  writeFileSync(tmpSvg, reframe(logo, viewBox));
+  writeFileSync(tmpSvg, withBackground(reframe(logo, viewBox), viewBox));
   let png;
   try {
     // No -o: rsvg-convert writes the PNG (default format) to stdout.

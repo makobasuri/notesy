@@ -14,7 +14,7 @@
  * network-first refreshes cached responses on every online load anyway.
  */
 
-const CACHE = 'notesy-shell-v1';
+const CACHE = 'notesy-shell-v2'; // v2: new logo + dark-background icons (2026-12-23)
 
 const SHELL = [
   '/',

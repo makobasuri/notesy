@@ -188,6 +188,21 @@ exactly one network request (the PATCH) and zero full-view rebuilds; deleting
 likewise; typing in a note produces no view rebuild between saves; a second
 browser tab still updates live.
 
+## Logo adoption (user-directed, 2026-12-23)
+
+The user's Inkscape edit of `scripts/logo.svg` (larger outlined face circle
+r≈14.94, deeper smile) is now the single logo: committed alongside
+`scripts/logo_old.svg` (byte-identical backup of the previous logo), inlined
+into `public/index.html` (topbar mark — previously the no-outline variant;
+the two were unified), and rasterised into the PWA icons on a dark #0d1017
+background (user decision; earlier icons were transparent). `gen-icons.mjs`
+now strips Inkscape editor metadata (sodipodi/inkscape namespaces — rsvg
+rejects the undeclared prefixes) and paints the background rect. SW cache
+bumped to `notesy-shell-v2` (shell + icons changed). Icons verified: corners
+opaque #0d1017, face #7c9cff, byte-identical across two runs. B11 (responsive
+logo sizing) still pending its gate — the svg `width`/`height` attrs are
+untouched.
+
 ## Read first
 
 1. `PLAN.md` — architecture, API contract, batch plan, decision status (§13).

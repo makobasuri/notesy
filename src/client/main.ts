@@ -221,14 +221,17 @@ const restoreFocus = (snapshot: FieldSnapshot | null): void => {
  * B8: true while the user types in the current doc's title/textarea. SSE
  * resyncs are skipped in that state — refetching into the field being edited
  * is what made typing feel unresponsive (PLAN §14.1 B8); the debounced save
- * is the source of truth until blur.
+ * is the source of truth until blur. B12 extends the skip set to the inline
+ * item-edit input (PLAN §14.4) — a remote echo must not eat an open edit.
  */
 const isEditingDocFields = (): boolean => {
   const active = document.activeElement;
   return (
     active instanceof HTMLElement &&
     appRoot.contains(active) &&
-    (active.classList.contains('title-input') || active.classList.contains('note-editor'))
+    (active.classList.contains('title-input') ||
+      active.classList.contains('note-editor') ||
+      active.classList.contains('item-edit'))
   );
 };
 
@@ -669,7 +672,8 @@ const checklistView = (doc: Doc, initialItems: Item[]): HTMLElement => {
 };
 
 /** One checklist row. B8: toggle/delete commit in place via `handlers` —
- *  the server echo is suppressed, so success costs no refetch. */
+ *  the server echo is suppressed, so success costs no refetch. B12: tapping
+ *  the text opens an inline editor (same in-place pattern, no refetch). */
 const itemRow = (
   item: Item,
   handlers: {
@@ -720,6 +724,61 @@ const itemRow = (
       .then(() => handlers.onDeleted(item))
       .catch((err) => reportError('Delete', err));
   });
+
+  /** B12 (PLAN §14.4 D4): tap the text → inline edit. Enter/blur commits when
+   *  the trimmed text is non-empty and changed (optimistic span + PATCH via
+   *  the standard queueIfOffline path; revert + toast on error); Escape
+   *  cancels; empty-after-trim cancels silently (server 400s — don't send).
+   *  While the input is focused, the B8 skip-resync rule covers `.item-edit`.
+   *  Known limit (documented, matches B8's trade-off class): a resync from a
+   *  non-event path (outbox flush / SSE reconnect) still rebuilds the view and
+   *  drops an open edit — rare, and the row's server state is the truth. */
+  const startTextEdit = (): void => {
+    if (row.querySelector('.item-edit')) return; // an edit is already open
+    const original = item.text;
+    const edit = element('input', {
+      class: 'item-edit',
+      type: 'text',
+      value: original,
+      'aria-label': 'Edit item text',
+      autocomplete: 'off',
+    });
+    let settled = false;
+    const finish = (draft: string | null): void => {
+      if (settled) return; // Enter + blur would otherwise double-commit
+      settled = true;
+      edit.replaceWith(label); // same flex box — no layout shift
+      if (draft === null) return; // Escape: cancel, no write
+      const text = draft.trim();
+      if (!text || text === original) return; // empty or unchanged: nothing to write
+      label.textContent = text; // optimistic
+      item.text = text; // keep the local model in sync (resync rebuilds from the server)
+      if (queueIfOffline('PATCH', `/api/items/${encodeURIComponent(item.id)}`, { text })) {
+        return; // the new text stays until the replay + resync confirms it
+      }
+      markOwnMutation(`item:${item.id}`); // B8: suppress the echo
+      void api
+        .updateItem(item.id, { text })
+        .catch((err) => {
+          label.textContent = original;
+          item.text = original;
+          reportError('Update', err);
+        });
+    };
+    edit.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        finish(edit.value);
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        finish(null);
+      }
+    });
+    edit.addEventListener('blur', () => finish(edit.value));
+    label.replaceWith(edit);
+    edit.focus();
+  };
+  label.addEventListener('click', startTextEdit);
   return row;
 };
 

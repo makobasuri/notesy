@@ -341,8 +341,16 @@ export function buildApp(deps: AppDeps): Hono<AppEnv> {
     if (!body || (body.text === undefined && body.done === undefined)) {
       return c.json({ error: 'nothing to update' }, 400);
     }
+    // B12 (PLAN §14.4): text is trimmed like on create, and an empty-after-trim
+    // value is rejected — an item can never end up without text. (PLAN stated
+    // the server already did this; it didn't — only POST did. Hardened here
+    // per the B6 "documented but not enforced" precedent; pinned by a test.)
+    const text = body.text === undefined ? undefined : trimmedText(body.text);
+    if (body.text !== undefined && !text) {
+      return c.json({ error: 'text is required' }, 400);
+    }
     const item = store.updateItem(db, itemId, {
-      text: body.text,
+      text,
       done: body.done,
     });
     if (!item) return notFound(c);

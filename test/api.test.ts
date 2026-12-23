@@ -136,6 +136,43 @@ test('full item lifecycle: add, toggle, delete', async () => {
   assert.deepEqual(await body(after), []);
 });
 
+test('item text edits via PATCH are trimmed; empty-after-trim is rejected (B12)', async () => {
+  const docRes = await app.request('/api/docs', {
+    method: 'POST',
+    headers: { cookie: sessionCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ kind: 'checklist', title: 'Edit list' }),
+  });
+  const doc = (await body(docRes)) as { id: string };
+  const itemRes = await app.request(`/api/docs/${doc.id}/items`, {
+    method: 'POST',
+    headers: { cookie: sessionCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ text: 'Bread' }),
+  });
+  const item = (await body(itemRes)) as { id: string; text: string };
+
+  const patch = await app.request(`/api/items/${item.id}`, {
+    method: 'PATCH',
+    headers: { cookie: sessionCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ text: '  Rye bread  ' }),
+  });
+  assert.equal(patch.status, 200);
+  assert.equal(((await body(patch)) as { text: string }).text, 'Rye bread');
+
+  // whitespace-only → 400, item unchanged
+  const empty = await app.request(`/api/items/${item.id}`, {
+    method: 'PATCH',
+    headers: { cookie: sessionCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ text: '   ' }),
+  });
+  assert.equal(empty.status, 400);
+
+  const after = await app.request(`/api/docs/${doc.id}/items`, {
+    headers: { cookie: sessionCookie },
+  });
+  const items = (await body(after)) as Array<{ text: string }>;
+  assert.deepEqual(items.map((entry) => entry.text), ['Rye bread']);
+});
+
 test('note content round-trips', async () => {
   const docRes = await app.request('/api/docs', {
     method: 'POST',

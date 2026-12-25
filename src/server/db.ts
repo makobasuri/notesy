@@ -44,6 +44,7 @@ interface DocListRow {
   owner_name: string;
   item_count: number;
   done_count: number;
+  row_count: number;
   private: number;
 }
 
@@ -68,7 +69,7 @@ interface UserRow {
 }
 
 const toKind = (value: string): DocKind =>
-  value === 'checklist' ? 'checklist' : 'note';
+  value === 'checklist' ? 'checklist' : value === 'table' ? 'table' : 'note';
 
 const toDoc = (row: DocRow): Doc => ({
   id: row.id,
@@ -133,6 +134,31 @@ const SCHEMA_SQL = `
     updated_at INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_items_doc ON items(doc_id, position);
+  -- v0.3 tables (PLAN §15.3). Additive; the docs.kind CHECK rebuild migration
+  -- (batch T1) is what actually enables kind='table' docs.
+  CREATE TABLE IF NOT EXISTS table_columns (
+    id TEXT PRIMARY KEY,
+    doc_id TEXT NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
+    title TEXT NOT NULL DEFAULT '',
+    position INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_table_columns_doc ON table_columns(doc_id, position);
+  CREATE TABLE IF NOT EXISTS table_rows (
+    id TEXT PRIMARY KEY,
+    doc_id TEXT NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_table_rows_doc ON table_rows(doc_id, position);
+  CREATE TABLE IF NOT EXISTS table_cells (
+    row_id TEXT NOT NULL REFERENCES table_rows(id) ON DELETE CASCADE,
+    column_id TEXT NOT NULL REFERENCES table_columns(id) ON DELETE CASCADE,
+    value TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (row_id, column_id)
+  );
 `;
 
 export const openDb = (path = ':memory:'): Db => {
@@ -210,7 +236,8 @@ export const deleteUser = (db: Db, id: string): { deletedDocs: number } | null =
 const LIST_DOCS_SQL = `
   SELECT d.id, d.kind, d.title, d.updated_at, d.private, u.username AS owner_name,
          (SELECT COUNT(*) FROM items i WHERE i.doc_id = d.id) AS item_count,
-         (SELECT COUNT(*) FROM items i WHERE i.doc_id = d.id AND i.done = 1) AS done_count
+         (SELECT COUNT(*) FROM items i WHERE i.doc_id = d.id AND i.done = 1) AS done_count,
+         (SELECT COUNT(*) FROM table_rows r WHERE r.doc_id = d.id) AS row_count
   FROM docs d
   JOIN users u ON u.id = d.owner_id
   WHERE d.private = 0 OR d.owner_id = ?
@@ -227,6 +254,7 @@ export const listDocs = (db: Db, viewerId: string): DocSummary[] =>
       updatedAt: Number(row.updated_at),
       itemCount: Number(row.item_count),
       doneCount: Number(row.done_count),
+      rowCount: Number(row.row_count),
       private: row.private === 1,
     }),
   );

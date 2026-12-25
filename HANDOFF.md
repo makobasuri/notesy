@@ -50,6 +50,26 @@ B14 drag UI). Gates: user go after each issue. First executor prompt:
 is committed and verified locally. G3 (README walkthrough) is superseded by
 the v0.2 gate cycle unless the user wants it separately.
 
+## v0.3 — Table documents + Playwright e2e (planned 2026-12-25)
+
+**Status: planned (PLAN.md §15), T0 scaffold committed + verified.** New doc
+kind `table`: column create/rename/reorder/delete, rows, URL cells →
+underlined links, auto-sums for numeric columns, mobile card layout (>3
+cols ≤ 640 px), Playwright e2e for this feature only. Batches T1 (server +
+migration + API tests) → T2 (client UI) → T3 (e2e specs + docs wrap-up);
+gates GT1 reviewer / GT2 user / GT3 reviewer+user (§15.8). Eight PROVISIONAL
+decisions listed in §15.10 — **user review before T1 starts** (notably
+P-T1 reorder mechanism, P-T3 card threshold reading, P-T4 URL rule).
+T0 scaffold (this commit): `src/shared/types.ts` table types (complete
+contract), additive `table_columns/rows/cells` schema + `DocSummary.rowCount`
+in `db.ts`, and the verified Playwright harness (`playwright.config.ts`,
+`scripts/e2e-server.mjs` scratch server + seeded `e2e` user,
+`e2e/fixtures.ts` force-online fixture — headless Chromium reports
+`onLine:false` in restricted containers, `e2e/smoke.spec.ts` worked example).
+Verified 2026-12-25: `npm run check` 38/38, `npm run e2e` 1/1. Sandbox note:
+browser CDNs are proxy-blocked here; Chromium placed manually into
+`~/.cache/ms-playwright/` (§15.6) — elsewhere `npm run e2e:install` works.
+
 ## B7 — perf diagnosis (v0.2, PLAN §14.1)
 
 **Status: COMPLETE (2026-12-23).** Local sanity run + both NAS probe runs

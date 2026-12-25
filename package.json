@@ -13,16 +13,19 @@
     "test": "node --test 'dist/test/*.test.js'",
     "check": "npm run typecheck && npm run build && npm run test",
     "dev": "node scripts/dev.mjs",
+    "e2e": "npm run build && playwright test",
+    "e2e:install": "playwright install chromium",
     "add-user": "node dist/src/scripts/add-user.js",
     "list-users": "node dist/src/scripts/list-users.js",
     "delete-user": "node dist/src/scripts/delete-user.js",
     "start": "node --env-file-if-exists=.env dist/src/server/main.js"
   },
   "dependencies": {
-    "hono": "^4.7.0",
-    "@hono/node-server": "^1.14.0"
+    "@hono/node-server": "^1.14.0",
+    "hono": "^4.7.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@types/node": "^24.0.0",
     "typescript": "^5.8.0"
   }

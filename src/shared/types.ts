@@ -6,7 +6,7 @@
  * import crosses the server/client bundle boundary. No runtime values here.
  */
 
-export type DocKind = 'note' | 'checklist';
+export type DocKind = 'note' | 'checklist' | 'table';
 
 export interface Doc {
   id: string;
@@ -42,8 +42,41 @@ export interface DocSummary {
   updatedAt: number;
   itemCount: number;
   doneCount: number;
+  /** kind === 'table' only: row count (0 for notes/checklists). v0.3 §15. */
+  rowCount: number;
   /** Drives the 🔒 badge; the server already filters private docs to owners. */
   private: boolean;
+}
+
+// --- tables (v0.3, PLAN §15) ---
+
+/** One column of a table doc. Titles may be empty (rendered muted). */
+export interface TableColumn {
+  id: string;
+  docId: string;
+  title: string;
+  position: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/**
+ * One row of a table doc. All cells are plain text — never typed. `cells`
+ * maps columnId -> text; a missing key means the cell is empty.
+ */
+export interface TableRow {
+  id: string;
+  docId: string;
+  position: number;
+  cells: Record<string, string>;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** One fetch of a whole table (GET /api/docs/:id/table) — doc view input. */
+export interface TableData {
+  columns: TableColumn[];
+  rows: TableRow[];
 }
 
 // --- request bodies ---
@@ -70,6 +103,12 @@ export interface CreateDocBody {
   content?: string;
   /** 1 = only the owner sees/edits this doc. Owner-only to toggle (B2). */
   private?: boolean;
+  /**
+   * kind === 'table' only (v0.3 §15.4): initial column titles, in order.
+   * 1..MAX_TABLE_COLUMNS (50) strings; each is trimmed server-side, empty
+   * titles are allowed. Absent → the server creates one empty-title column.
+   */
+  columns?: string[];
 }
 
 export interface UpdateDocBody {
@@ -90,6 +129,34 @@ export interface UpdateItemBody {
 /** B13 (PLAN §14.5): bulk reorder — a complete, ordered id list for a doc. */
 export interface ReorderItemsBody {
   ids: string[];
+}
+
+// --- table request bodies (v0.3, PLAN §15.4) ---
+
+/** POST /api/docs/:id/table/columns — append a column (title optional). */
+export interface CreateColumnBody {
+  title?: string;
+}
+
+/** PATCH /api/table-columns/:id — rename (trimmed server-side; '' allowed). */
+export interface UpdateColumnBody {
+  title: string;
+}
+
+/** PATCH /api/docs/:id/table/columns/reorder — exact permutation of the
+ *  doc's column ids (same contract as ReorderItemsBody, B13). */
+export interface ReorderColumnsBody {
+  ids: string[];
+}
+
+/**
+ * PATCH /api/table-rows/:id — partial cell upsert: each key is a column id
+ * of this row's table (unknown key → 400), each value the new cell text
+ * (stored verbatim; '' clears the cell). Keys absent from the object are
+ * untouched. POST /api/docs/:id/table/rows takes no body.
+ */
+export interface UpdateRowCellsBody {
+  cells: Record<string, string>;
 }
 
 // --- SSE event envelope (batch 3) ---

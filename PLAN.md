@@ -613,3 +613,377 @@ Measures health/static/login/reads/item-write-cycle/**SSE echo latency** and
 prints p50/p95/max. Verified locally 2026-12-22 (baseline on this sandbox:
 reads ~1 ms, SSE echo p50 9 ms). The B7 executor does *not* write this tool;
 they run it on the NAS and record results.
+
+## 15. v0.3 — Table documents + Playwright e2e (2026-12-25)
+
+User request, verbatim (2026-12-25):
+
+> in the notesy app, we need a new kind of document: a table.
+> when we first create one, we can go to specify the number of columns and
+> their titles. we can reorder, rename and delete columns. then we can add
+> rows. we should still be able to reorder, rename, create, and delete
+> columns. when a user inputs a url into a column, it should automatically
+> get an a tag, with an underlined style, so a viewer can click on it to go
+> to that url. if a table column consistently contains numbers (all inputs
+> should still be text inputs), we should display sums at the end of the
+> table.
+> the table should be integrated in the rest of the app, so its style should
+> match the overall feel. on mobile, lets go with a card layout for more
+> than 3 columns. it should go back to the normal layout, when the number
+> of columns go back to >= 3.
+> we should integrate playwright and introduce tests that can test the new
+> feature. dont make tests for everything yet. just for the new feature
+
+### 15.1 Goal & non-goals
+
+**Goal:** a third document kind, `table`, with first-class column and row
+management, URL cells rendered as clickable links, automatic sums for
+numeric columns, a mobile card layout, and a Playwright e2e suite covering
+this feature.
+
+**Non-goals (explicitly out of scope):**
+
+- Row reordering / row duplication (columns only — as requested).
+- Cell types beyond plain text (dates, checkboxes, formulas, per-cell
+  types). The user's rule stands: **all inputs stay text inputs**.
+- Sorting, filtering, column resizing, cell merging, print/export.
+- note ↔ table conversion; partial multi-user editing of a table beyond
+  what the existing SSE resync gives (last-write-wins per §7.1).
+- e2e tests for existing features (user: "just for the new feature").
+- Offline-specific table tests (offline stays a manual/device item, §9).
+
+### 15.2 UX spec (decided — no executor discretion)
+
+**List view:**
+
+- Toolbar gains a third button `+ Table` (appended after `+ Note` /
+  `+ Checklist`). Unlike the other two it opens a **setup dialog**, it does
+  not create immediately.
+- Table doc cards: `badge-table` badge (styled like the existing kind
+  badges, accent-2 tone) and meta text `N rows` (uses the new
+  `DocSummary.rowCount`).
+
+**Creation — `tableSetupDialog()`** (themed `<dialog>` via the existing
+`showModal()` pattern from `confirmDialog`; no inline styles, no native
+confirm):
+
+- A "Columns" number input (min 1, max 50, default 3).
+- That many title text inputs, prefilled `Column 1` … `Column N`, editable;
+  changing the count syncs the list, preserving already-typed titles
+  (append new / drop trailing).
+- Buttons: Cancel (dismiss) / Create.
+- Create → `POST /api/docs { kind: 'table', title: 'Untitled table',
+  columns: [...titles] }` → navigate to `#/doc/:id`.
+- Offline: the POST goes through `queueIfOffline` (columns ride in the
+  body; the outbox replays it); toast "Table queued — syncs when online";
+  the doc appears after the post-replay resync. Same contract as the other
+  create buttons.
+
+**Doc view (table)** — same title row (autosave title input), private
+toggle, save indicator and back link as every other doc kind. Below:
+
+- Toolbar: `[+ Row]` (accent) and `[+ Column]` (ghost).
+- The table itself (real `<table>` for semantics/a11y).
+
+**Columns** (all operations must keep working after rows exist —
+requirement):
+
+- **Rename:** click/tap the column title → inline text input in the header
+  (the B12 `startTextEdit` pattern: Enter/blur commits, Escape cancels,
+  empty-after-trim allowed — a column may have an empty title, rendered
+  muted as "(untitled)"). Commits `PATCH /api/table-columns/:id {title}`.
+- **Reorder:** `‹` / `›` ghost buttons on every header (first column's
+  `‹` and last's `›` disabled). A move is an adjacent swap, committed as
+  the full ordered id list via the bulk reorder endpoint (B13 pattern:
+  optimistic local reorder + re-render, revert + toast on error). One
+  mechanism for table AND card mode — no horizontal drag (provisional
+  decision P-T1, §15.10).
+- **Delete:** `✕` per header → `confirmDialog("Delete column "X" and its
+  N value(s)?", {Delete, Cancel})` (column deletion destroys a whole
+  column of data — unlike row delete, which follows the item-delete
+  precedent of NO confirmation; P-T6). Last remaining column cannot be
+  deleted (server 400; the `✕` is disabled in the UI).
+
+**Rows:**
+
+- `[+ Row]` appends an empty row: optimistic temp row (the item-add
+  pattern — `data-temp-id`, swapped for the real row on the 201), then
+  `POST /api/docs/:id/table/rows`. Offline: queued; post-flush resync is
+  the truth.
+- Each row has a trailing `✕` cell (delete row, no confirmation, optimistic
+  removal, revert + toast on error).
+- Empty table state: "No rows yet — add the first one." above the add-row
+  affordance.
+
+**Cells:**
+
+- Click/tap a cell → inline text input replaces the value (same in-place
+  pattern as item text edit): Enter/blur commits, Escape cancels, no-op
+  when unchanged. Commits `PATCH /api/table-rows/:id { cells: { [colId]:
+  text } }` — partial upsert of just that cell. Value stored verbatim
+  (server does not trim cells; `''` clears).
+- `.cell-edit` and `.col-title-edit` join the B8 skip-resync set
+  (`isEditingDocFields`) so a remote echo can't eat an open edit.
+
+**URL cells:** when the cell text trimmed parses via `new URL()` with
+protocol `http:` or `https:`, render `<a class="cell-link" href=…
+target="_blank" rel="noopener noreferrer">` instead of plain text. The
+anchor is **underlined** (`.cell-link { text-decoration: underline; }` +
+accent color — the user asked for the underline explicitly). Whole-cell
+matching only — no mid-text auto-linking, no bare `www.` prefixes (P-T4).
+Non-matching text renders exactly as typed. Link detection is client-side
+render-time only; the server stores text either way.
+
+**Sums:** a column qualifies when it has ≥ 1 non-empty cell (trimmed) and
+EVERY non-empty cell is a finite number (`Number(trimmed)`, `isFinite` —
+so `-5`, `.5`, `1e3` qualify; any non-numeric cell disqualifies; empty
+cells are skipped, not disqualifying — P-T2). When ≥ 1 column qualifies,
+a `<tfoot>` row renders: first cell labeled "Sum", each qualifying column
+shows its total formatted as `Math.round(sum * 1e6) / 1e6` (kills 0.1+0.2
+float noise). Sums recompute on every local model change (cell edit, row
+add/delete, resync) — pure derived data, nothing stored.
+
+**Mobile card layout:**
+
+- Viewport ≤ 640 px AND columns > 3 → each row renders as a **card**:
+  fields stacked vertically, each field = label row (column title + small
+  `‹ ›` move buttons + nothing else) over the value (tap → inline edit as
+  in table mode); a `✕` sits on the card. Sums render as a final "Sum"
+  card (label + value per qualifying column).
+- Columns ≤ 3 → normal table layout at any viewport. Desktop never shows
+  cards. (The request's "go back to the normal layout when the number of
+  columns go back to >= 3" is read as "<= 3" — P-T3.)
+- Mechanism: JS toggles an `.is-cards` class on `.table-view` when
+  `matchMedia('(max-width: 640px)').matches && columns > 3`; a
+  `matchMedia` change listener re-renders on viewport changes; column
+  count changes re-render anyway. CSS hides whichever mode is inactive
+  (`display: none` — also removes it from the a11y tree). 640 px chosen
+  over the checklist's 480 px because tables get cramped earlier (P-T3).
+
+### 15.3 Data model (SQL + the one migration v0.3 needs)
+
+New tables (additive — **already committed in the T0 scaffold**, so T1
+does not touch SCHEMA_SQL for these):
+
+```sql
+table_columns(id TEXT PK, doc_id TEXT NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
+              title TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL,
+              created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)
+-- index: table_columns(doc_id, position)
+table_rows(id TEXT PK, doc_id TEXT NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
+           position INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)
+-- index: table_rows(doc_id, position)
+table_cells(row_id TEXT NOT NULL REFERENCES table_rows(id) ON DELETE CASCADE,
+            column_id TEXT NOT NULL REFERENCES table_columns(id) ON DELETE CASCADE,
+            value TEXT NOT NULL DEFAULT '', PRIMARY KEY (row_id, column_id))
+```
+
+Cascade rules (FKs ON — no cleanup code needed): doc delete → columns +
+rows; row delete → its cells; column delete → that column's cells.
+
+**Migration v1→v2 (T1, in `db.ts`):** the existing `docs.kind` CHECK
+constraint only allows `'note','checklist'` — SQLite can't ALTER a CHECK,
+so `openDb` gains a guarded migration, the first real one in this project
+(PLAN §12 anticipated exactly this):
+
+1. Read `meta.schema_version` (absent → treat as 1).
+2. If < 2, inside one `BEGIN`/`COMMIT`: create `docs_v2` with the same
+   columns but `CHECK (kind IN ('note','checklist','table'))`,
+   `INSERT INTO docs_v2 SELECT … FROM docs`, `DROP TABLE docs`,
+   `ALTER TABLE docs_v2 RENAME TO docs`, recreate `idx` if any, set
+   `meta.schema_version = 2`.
+3. `SCHEMA_SQL` keeps running `IF NOT EXISTS` after/before — idempotent
+   either way; a fresh DB just lands at version 2 directly.
+
+**Pre-v0.3-deploy note (HANDOFF/README):** back up `data/notesy.db` before
+the first v0.3 server start — the docs rebuild is the riskiest operation
+in the release (mitigated: transaction + T1 migration test; see §15.9).
+
+`DocSummary` gains `rowCount` (COUNT of `table_rows`; 0 for
+notes/checklists) — **committed in T0** (schema subquery + mapping).
+
+### 15.4 API contract (all table routes)
+
+Conventions unchanged: `{error}` JSON bodies, session gate, visibility =
+404-never-403 via the parent doc (§5.3), 64 KB body cap, `application/json`
+required on JSON bodies (§5.5). "Table doc" means the parent doc has
+`kind = 'table'`; routes that require it 400 with `doc is not a table`
+otherwise (a wrong-kind doc is not an access question — it exists, §5.3).
+
+| Method & path | Body | Returns | Rules |
+| --- | --- | --- | --- |
+| POST `/api/docs` | `CreateDocBody` + `columns?: string[]` | `Doc` 201 | kind ∈ note\|checklist\|table. `columns`: array of strings, 1..50, each trimmed (empty allowed); absent → one empty-title column. Only for kind=table (ignored/400 for others? → **400 if columns present on a non-table kind**) |
+| GET `/api/docs/:id/table` | — | `TableData` 200 | columns by position, rows by position, `cells` = Record<colId, text> (missing key = empty). 404 inaccessible / 400 wrong kind |
+| POST `/api/docs/:id/table/columns` | `{title?: string}` | `TableColumn` 201 | append at max position+1; title trimmed (empty allowed); 400 when already 50 columns |
+| PATCH `/api/table-columns/:id` | `{title: string}` | `TableColumn` | rename; `title` required (string, may be empty); trimmed |
+| DELETE `/api/table-columns/:id` | — | 204 | 400 when it is the doc's last column; cells cascade |
+| PATCH `/api/docs/:id/table/columns/reorder` | `{ids: string[]}` | 204 | exact permutation of the doc's column ids (mirror of B13 `reorderItems`: length + set + no duplicates, else 400, nothing written); ≤ 500 |
+| POST `/api/docs/:id/table/rows` | none | `TableRow` 201 | append empty row (`cells: {}`) at max position+1 |
+| PATCH `/api/table-rows/:id` | `{cells: Record<string,string>}` | `TableRow` | partial upsert: every key must be a column id of this row's table (unknown key → 400); values stored verbatim (strings; `''` clears); non-string value → 400 |
+| DELETE `/api/table-rows/:id` | — | 204 | cells cascade |
+
+**SSE:** every table mutation publishes `{type: 'doc.upsert', docId}` —
+**no new event types**; `sse.ts` is untouched. Clients refetch the view
+(the existing §7 pattern). Echo suppression: the client marks `doc:<id>`
+(same trade-off class as B14/D6 — other doc-level events on this doc
+within 5 s are suppressed too; documented, accepted).
+
+**db.ts function set (T1)** — pure arrow functions over the connection,
+same style as the rest: `listTable(db, docId): TableData`,
+`createColumn(db, docId, title)`, `updateColumn(db, columnId, title)`,
+`deleteColumn(db, columnId)`, `reorderColumns(db, docId, ids)`,
+`createRow(db, docId)`, `updateRowCells(db, rowId, cells)`,
+`deleteRow(db, rowId)`, plus id→docId resolvers (`getDocIdForColumn`,
+`getDocIdForRow`) mirroring `getDocIdForItem`, and `createDoc` extended to
+accept `columns` (creates them in the same call). `getDoc`/`listDocs`
+already work (T0).
+
+### 15.5 Client design (T2)
+
+All table UI lives in **`src/client/main.ts`** (the `checklistView`
+precedent — only pointer *mechanics* ever went into their own module;
+main.ts grows to ~1500 lines, accepted). New section
+`// --- table view (v0.3, PLAN §15) ---` containing:
+
+- `tableSetupDialog(onCreate: (columns: string[]) => void)` — §15.2.
+- `tableView(doc: Doc, data: TableData): HTMLElement` — local model
+  (`columns`, `rows`) as the view's source of truth (B8 pattern): every
+  mutation updates the local model + DOM, sends via the standard
+  `queueIfOffline` → `markOwnMutation` → api path, reverts + toasts on
+  error. Success costs no refetch (echo suppressed).
+- Pure helpers (copy the functional style — arrow consts, map/filter):
+  `isUrlCell(text): URL | null`, `isNumericColumn(rows, columnId): boolean`,
+  `columnSum(rows, columnId): number`, `formatSum(sum): string`.
+- Patterns to copy, not reinvent: `itemRow`/`startTextEdit` (inline edit),
+  the item-add optimistic flow (temp row → 201 swap), `commitReorder`
+  (bulk reorder + revert), `confirmDialog`, `queueIfOffline`.
+- `docView` branch: `kind === 'table'` →
+  `Promise.all([api.getDoc(id), api.getTable(id)])` → `tableView`; the
+  items call is not made for tables. `api.ts` gains `getTable` (+ any
+  column/row/cell helpers as thin fetch wrappers — keep them there like
+  the rest).
+- `docCard` meta: `kind === 'table'` → `${rowCount} row${s}`; badge
+  `badge-table`.
+- `isEditingDocFields` += `.cell-edit`, `.col-title-edit`.
+- `newDocToolbar`: `+ Table` button → setup dialog (§15.2).
+- `public/sw.js`: CACHE → `notesy-shell-v5` (shell changed — HANDOFF
+  convention).
+- **No inline styles, ever** (user rule; CSP `style-src 'self'`): all
+  table CSS in `public/styles.css` using the existing `:root` tokens
+  (`--panel`, `--panel-2`, `--border`, `--accent`, `--accent-2`,
+  `--muted`, `--danger`, `--radius`). Table chrome mirrors the checklist:
+  panel backgrounds, border rows, 44 px touch targets on mobile,
+  `prefers-reduced-motion` gate on any animation.
+
+**DOM contract (stable selectors — the e2e specs in T3 rely on these):**
+
+| Node | Selector |
+| --- | --- |
+| view root | `.table-view[data-cols="<n>"]` (+ `.is-cards` in card mode) |
+| toolbar | `.btn-add-row`, `.btn-add-column` |
+| column header | `th.table-col[data-col-id="<id>"]` |
+| column title (click→rename) | `.col-title` (edit input: `.col-title-edit`) |
+| column move / delete | `.btn-col-move-left`, `.btn-col-move-right`, `.btn-col-delete` |
+| row | `tr.table-row[data-row-id="<id>"]` (card: `.table-card[data-row-id]`) |
+| cell | `td.table-cell[data-cell="<colId>"]` → `.cell-text` / `a.cell-link` / input `.cell-edit` |
+| row delete | `.btn-row-delete` |
+| sums | `tfoot .table-sums` (first cell text "Sum"); card mode: `.table-sums-card` |
+| card field | `.table-card-field` → `.card-field-label` (+ `.card-field-move-left/right`), `.card-field-value` |
+| setup dialog | `.table-setup-dialog` with `#setup-columns` (count input), `.setup-col-title` inputs, buttons "Cancel"/"Create" |
+| empty state | `.empty` with the §15.2 text |
+
+### 15.6 Playwright integration (T0 scaffold — committed & verified)
+
+- `@playwright/test` 1.66.1 (devDependency, pinned via lockfile). One
+  project: desktop Chromium. `fullyParallel: false`, `workers: 1` (one
+  seeded user + one scratch DB).
+- `playwright.config.ts` — `webServer` starts `scripts/e2e-server.mjs`
+  (scratch `data/e2e.db` recreated per run, seeded user `e2e` /
+  `e2e-password`, throwaway in-code secret; real `data/notesy.db` never
+  touched) on port 3799 (`E2E_PORT` overridable), waits for
+  `/api/health`, `reuseExistingServer` locally.
+- `e2e/*.ts` is **outside** tsconfig's include (Playwright transpiles its
+  own TS; `tsc --noEmit` does not see it; the `npm test` glob
+  `dist/test/*.test.js` is unaffected). Specs import `test`/`expect` from
+  `./fixtures.js`.
+- `e2e/fixtures.ts` — the one non-trivial piece: an auto-fixture forcing
+  `navigator.onLine === true` via `addInitScript`. Reason (verified
+  2026-12-25): headless Chromium in restricted containers reports
+  `onLine === false` although HTTP works — the client then routes every
+  mutation into the offline outbox and UI-flow tests fail. The fixture
+  makes the online path deterministic on any host. Offline behaviour
+  stays manual (§9).
+- `e2e/smoke.spec.ts` — the **worked example**: login → create note →
+  assert list. Pattern notes for T3 in its header comment (fresh docs per
+  spec, role/label selectors first, no sleeps, reload-to-prove-persistence
+  at the end of mutation specs).
+- Scripts: `npm run e2e` (= `npm run build && playwright test`),
+  `npm run e2e:install` (= `playwright install chromium`). `npm run check`
+  deliberately stays browser-free (P-T5).
+- `.gitignore`: `test-results/`, `playwright-report/`, `blob-report/`,
+  `playwright/.cache/`.
+- **Sandbox quirk (documented so nobody panics):** this sandbox's proxy
+  blocks the Playwright browser CDNs (`cdn.playwright.dev`,
+  `playwright.azureedge.net` → "blocked-by-allowlist"), so
+  `npx playwright install` fails HERE; the Chromium binaries were placed
+  manually into `~/.cache/ms-playwright/` (`chromium-1260/chrome-linux64/`
+  from the chrome-for-testing CDN, which IS reachable, plus
+  `chromium_headless_shell-1260/chrome-headless-shell-linux64/`). Full
+  Chromium (`channel: 'chromium'`) cannot run here at all (socket() EPERM
+  on the process-singleton socket) — headless-shell only. On any normal
+  machine `npm run e2e:install` just works. Verified 2026-12-25:
+  `npm run check` 38/38, `npm run e2e` 1/1 green.
+
+### 15.7 Batches (ordered; no design decisions left open)
+
+Rules for executors (unchanged from §10): one batch per commit; do not
+redesign — if a batch seems wrong, stop and escalate; keep
+`npm run check` green at every commit; user data renders via `textContent`
+only; functional style. Update the HANDOFF status line in each batch's
+commit.
+
+| # | Batch | Files | Acceptance criteria | Verify |
+| --- | --- | --- | --- | --- |
+| T1 | Server: table model + API + migration | `src/server/db.ts` (migration v1→v2 per §15.3; the §15.4 function set), `src/server/app.ts` (the 9 routes per §15.4 + `kind` validation update + `doc.upsert` publishes), `test/table.test.ts` (new: endpoint contract incl. validation 400s, visibility 404s, reorder-permutation, last-column 400, rowCount, cascade on doc/row/column delete; plus ONE migration test: v1 fixture DB with a note + checklist survives `openDb` and accepts a table doc) | all §15.4 rows implemented exactly; migration idempotent + tested; existing 38 tests stay green; new tests cover every route's happy + primary error path | `npm run check` exit 0 |
+| T2 | Client: table UI | `src/client/main.ts` (§15.5 — dialog, tableView, helpers, toolbar, docCard meta, skip-resync set), `src/client/api.ts` (table fetch/mutation wrappers), `public/styles.css` (table + card styles, tokens only, no inline styles), `public/sw.js` (cache v5) | §15.2 UX complete incl. URL links (underlined), sums, ‹ › reorder, inline rename/edit, card mode >3 cols ≤640 px; offline queueing works for every table mutation (queueIfOffline path); check green; e2e smoke green | `npm run check` + `npm run e2e` (smoke) + manual: create table, all column ops, rows, URL cell, sums; 390 px viewport card mode |
+| T3 | E2E: table feature specs + docs wrap-up | `e2e/table.spec.ts` (new), `e2e/helpers.ts` if a login helper earns its place; `HANDOFF.md` + `README.md` (table feature, `npm run e2e`, migration backup note) | specs green, covering: (1) setup dialog creates table w/ N titled columns; (2) column rename/add/delete (+ last-column guard); (3) column reorder persists across reload; (4) add row + cell edit + reload persistence; (5) URL cell → `a.cell-link` with correct href + computed `text-decoration-line: underline`; (6) numeric column → Sum row with correct total; mixed column → no sum; (7) 390 px viewport: 4 cols → cards, 3 cols → table; (8) delete row. Selectors per §15.5 DOM contract. No tests outside the table feature | `npm run e2e` exit 0; `npm run check` exit 0 |
+
+Gate cadence: GT1 after T1 (reviewer), GT2 after T2 (user manual), GT3
+after T3 (reviewer + user) — §15.8. T2 may not start before GT1 passes
+(server contract is its foundation); T3 may be written in parallel with
+T2's tail but runs against T2's build.
+
+### 15.8 Milestone gates
+
+| Gate | When | Who | What is checked |
+| --- | --- | --- | --- |
+| GT1 | after T1 | reviewer (free) | API contract matches §15.4 exactly; migration test + idempotency; visibility 404s; `npm run check` evidence (full output, fail count) |
+| GT2 | after T2 | **user** (manual) | real feel on phone + desktop: card threshold, button placement, link/sum readability — the visual decisions live here; `npm run check` + smoke green |
+| GT3 | after T3 | reviewer (free) + **user** | `npm run e2e` full-suite green + user acceptance on device (create/reorder/sum/links/cards) |
+
+Frontier review (user's call, cloud quota): only if GT1 surfaces a
+migration or visibility invariant local judgment can't settle. Nothing
+else warrants it.
+
+### 15.9 Risks & rollback
+
+| Risk | Mitigation | Rollback |
+| --- | --- | --- |
+| docs-table rebuild migration corrupts/loses data | single transaction; T1 migration test (v1 fixture: note + checklist preserved, table accepted); **back up `data/notesy.db` before first v0.3 start** (README/HANDOFF note) | restore the backup; `git revert` T1 |
+| main.ts growth hurts reviewability | table section self-contained, pure helpers separated; T2 is one commit = one revert | `git revert` T2 |
+| e2e flakiness (SSE echoes, timing) | serial workers; `expect` auto-retries, zero sleeps; scratch DB per run; `forceOnline` fixture kills the onLine quirk | fix forward in T3; e2e never blocks `npm run check` (P-T5) |
+| Browser CDN blocked on some hosts (this sandbox) | `npm run e2e:install` documented; sandbox uses the manual `~/.cache/ms-playwright` placement (§15.6) | run e2e on a host with CDN access |
+| 50-column cap / 64 KB body interplay (wide tables offline) | cells are small; reorder capped at 500 ids; body cap already enforced (§5.6) | raise cap in a follow-up batch if real data hits it |
+
+### 15.10 Provisional decisions needing review
+
+| # | Decision | What could break it / reviewer question |
+| --- | --- | --- |
+| P-T1 | Column reorder via `‹ ›` buttons (one mechanism, table + card mode) — NOT drag | User asked for "reorder" without a mechanism; B14 set drag as the house pattern for lists, but horizontal drag is new mechanics + awkward in card mode. Question: are drag-reordered columns expected, or are buttons fine? |
+| P-T2 | Sum rule: ≥1 non-empty cell AND every non-empty cell finite-number; blank cells skipped; sum rounded to 6 decimals | Alternative reading of "consistently contains numbers": strictly ALL cells (blanks disqualify). Current rule is the forgiving one. |
+| P-T3 | Card mode: viewport ≤ 640 px AND columns > 3; back to table at ≤ 3 columns (request's ">= 3" read as typo for "<= 3") | Breaks if the user literally meant ≥3 (contradicts "more than 3 columns → cards" — cannot both hold). 640 px vs the checklist's 480 px breakpoint is taste. |
+| P-T4 | URL detection: whole-cell trimmed text, absolute http(s) only, opens in new tab (`_blank` + noopener) | `www.example.com` or bare domains do NOT link; mid-text URLs do not link. New tab keeps the PWA open — confirm that's wanted vs same-tab. |
+| P-T5 | e2e stays OUT of `npm run check` (separate `npm run e2e`) | The factory pipeline gate runs `check` exactly — adding browsers there makes every gate heavy. Feature gates (GT3) run both. |
+| P-T6 | Row delete: NO confirmation (item precedent); column delete: confirmDialog (bulk data loss) | Consistency taste; both are one-line changes. |
+| P-T7 | Setup dialog defaults: 3 columns, titles "Column 1..3", doc title "Untitled table" | Pure defaults. |
+| P-T8 | Cell text stored verbatim (no trim); titles ARE trimmed (item precedent) | If users expect cell trim, one server-side change in T1. |

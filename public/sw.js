@@ -14,7 +14,7 @@
  * network-first refreshes cached responses on every online load anyway.
  */
 
-const CACHE = 'notesy-shell-v4'; // v4: B14 drag-reorder UI (new /assets/dnd.js) (2026-12-23)
+const CACHE = 'notesy-shell-v5'; // v5: v0.3 table UI — main.ts + styles.css changed (2026-12-25)
 
 const SHELL = [
   '/',

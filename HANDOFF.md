@@ -67,7 +67,9 @@ transactional → atomic/retry-safe); routes = 1 existing extension + 8 new,
 1:1 with requested ops. Permissions (twice-hit SQLITE_READONLY quirk)
 hardened in §15.3: dry-run on a byte-copy of the live DB is a T1 acceptance
 criterion; one-uid-per-start-cycle rule. T1 got the user go 2026-12-25 and
-is **implemented** (section below); the GT1 reviewer gate is pending.
+is **implemented** (section below); the GT1 reviewer gate is pending. T2
+(client UI) got the user go the same day ("continue with T2") and is
+**implemented** (section below); GT2 (user manual) is the next gate.
 T0 scaffold (this commit): `src/shared/types.ts` table types (complete
 contract), additive `table_columns/rows/cells` schema + `DocSummary.rowCount`
 in `db.ts`, and the verified Playwright harness (`playwright.config.ts`,
@@ -140,6 +142,81 @@ start — the docs rebuild is the riskiest operation of the release
 migrates automatically (v1→v2) on that first start.
 
 Verify: `npm run check` exit 0 — 58/58 tests (38 existing + 20 new).
+
+## T2 — table client UI (v0.3, PLAN §15.7)
+
+**Status: implemented 2026-12-25; gate GT2 pending (user manual).** User go
+for T2 while GT1's reviewer sign-off is still open (user instruction
+"continue with T2").
+
+Per PLAN §15.5/§15.2 — all table UI in `src/client/main.ts` (checklistView
+precedent), one commit = one revert:
+
+- `src/client/api.ts` — 8 thin table wrappers (getTable, createColumn,
+  updateColumn, deleteColumn, reorderColumns, createRow, updateRowCells,
+  deleteRow), same fetch pattern as the rest.
+- `src/client/main.ts` — new `// --- table view (v0.3, PLAN §15) ---`
+  section:
+  - `tableSetupDialog(onCreate)` (§15.2): "Columns" count input (1..50,
+    default 3) + prefilled "Column 1..N" title inputs; count changes sync
+    the list preserving typed titles; themed `<dialog>` (Cancel/Create,
+    Escape/backdrop dismiss) with the confirmDialog chrome.
+  - `tableView(doc, data)`: local columns/rows model = source of truth (B8
+    pattern); every mutation queueIfOffline → `markOwnMutation('doc:<id>')`
+    → api, revert + toast on error; success costs no refetch (echo
+    suppressed). Both layouts (table + cards) always in the DOM; `.is-cards`
+    on `.table-view` switches which shows (matchMedia ≤640 px AND >3 cols,
+    P-T3); ONE module-scope matchMedia listener, callback checks
+    isConnected (no per-view leak).
+  - Columns: click title → inline `.col-title-edit` (Enter/blur commits —
+    empty allowed per P-T8, Escape cancels, no-op unchanged; in-place, so a
+    following click isn't swallowed — the B12 lesson); ‹ › adjacent swap →
+    bulk reorder PATCH (B13 pattern: optimistic + revert; first/last edge
+    buttons disabled); ✕ → confirmDialog `Delete column "X" and its N
+    value(s)?` (last-column ✕ disabled; optimistic + revert).
+  - Rows: `[+ Row]` optimistic temp row (`pendingTableRows` module map —
+    resync rebuilds keep it until the 201 swap; offline it queues and the
+    post-flush resync is the truth); ✕ → confirmDialog "Delete this row?"
+    (P-T6), optimistic + revert.
+  - Cells: click → `.cell-edit` inline input (Enter/blur commits verbatim
+    per P-T8, `''` clears, Escape cancels, no-op unchanged; link clicks
+    navigate instead of editing); `.cell-edit` + `.col-title-edit` joined
+    the B8 skip-resync set (`isEditingDocFields`). Commits update BOTH
+    layouts in place (`setCellDom`) + recompute sums — no rebuild.
+  - URL cells (P-T4): whole-cell http(s) match via `new URL()` → underlined
+    `a.cell-link` (target=_blank, rel=noopener noreferrer); pure helpers
+    `isUrlCell`/`isNumericText`/`isNumericColumn`/`columnSum`/`formatSum`.
+  - Sums (P-T2 confirmed): strict-majority-numeric-of-non-empty rule;
+    `<tfoot> tr.table-sums` = "Sum" label cell + one cell per column
+    (qualifying → `Math.round(sum*1e6)/1e6` total with a `title` naming the
+    column — the leading label cell shifts the row one position right of the
+    columns, per the §15.2 wording; `data-col` attributes make the totals
+    locatable regardless); card mode: `.table-sums-card` (label + value per
+    qualifying column). Recomputed on every local model change.
+  - Integration: `docView` table branch (table payload fetched after the
+    kind probe — the parallel items call returns [] for tables and goes
+    unused; keeping it preserves B8's parallel pair for notes/checklists,
+    a deliberate deviation from §15.5's "items call is not made" wording —
+    flag for GT1/GT2 review); `docCard` meta `N row(s)` + `badge-table`;
+    toolbar `+ Table` → setup dialog; logout + outbox flush clear
+    `pendingTableRows`.
+- `public/styles.css` — table/card/setup-dialog/badge styles from the
+  existing `:root` tokens only (no inline styles, CSP-safe); 44 px touch
+  targets ≤640 px mirroring the checklist; disabled-button hover guard.
+- `public/sw.js` — CACHE `notesy-shell-v5` (shell changed).
+
+**Verified 2026-12-25:** `npm run check` 58/58; `npm run e2e` smoke 1/1.
+Plus a throwaway Playwright probe (NOT committed — T3 owns the specs;
+script at /tmp/opencode/t2-probe.mjs, screenshot t2-sums-table.png) driving
+the real UI against the e2e scratch server — all §15.2 surface green:
+setup dialog (count sync, custom titles), create → 4-col view + empty
+state, row adds (temp → 201 swap), cell edits, URL cell → underlined
+computed link, sums (3 of [1,2,abc], recompute after delete, persist
+across reload), column reorder/rename/add/delete (confirm messages
+verified), row delete (confirm), card mode at 390 px (is-cards, labels,
+‹ ›, card edit, sums card), ≤3 cols stays table at 390 px, offline queue
+(row + column entries in the outbox, correct method/path/body) → replay →
+resync shows the truth.
 
 ## B7 — perf diagnosis (v0.2, PLAN §14.1)
 

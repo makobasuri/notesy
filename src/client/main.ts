@@ -7,13 +7,24 @@
  * outbox that queues mutations and replays them on reconnect. Batch B8
  * (PLAN §14.1) makes mutations cheap: self-echo suppression, in-place item
  * updates, parallel view fetches, and no refetch into the field being
- * edited. User data renders via textContent only — NEVER innerHTML.
+ * edited. Batch T2 (v0.3, PLAN §15) adds the table document kind: setup
+ * dialog, column/row management, URL cells, sums, mobile card layout. User
+ * data renders via textContent only — NEVER innerHTML.
  */
 import { api } from './api.js';
 import { connectEvents, type EventStream } from './sse.js';
 import { enqueueOutbox, flushOutbox, outboxCount } from './outbox.js';
 import { attachItemDrag } from './dnd.js';
-import type { CreateDocBody, Doc, Item, DocSummary, User } from '../shared/types.js';
+import type {
+  CreateDocBody,
+  Doc,
+  Item,
+  DocSummary,
+  TableData,
+  TableColumn,
+  TableRow,
+  User,
+} from '../shared/types.js';
 
 const appRoot = document.querySelector<HTMLElement>('#app')!;
 const toastsEl = document.querySelector<HTMLElement>('#toasts')!;
@@ -32,6 +43,14 @@ let eventStream: EventStream | null = null;
  * confirms them (PLAN §7 reconciliation).
  */
 const pendingAdds = new Map<string, Map<string, string>>();
+
+/**
+ * v0.3 (§15.2): in-flight optimistic table-row adds — docId -> (tempId ->
+ * true). Mirrors pendingAdds: module-level so a resync rebuild still shows
+ * the temp row until the 201 swaps it for the real row (or the outbox
+ * replays it offline — the post-flush resync is the truth).
+ */
+const pendingTableRows = new Map<string, Map<string, boolean>>();
 
 /**
  * B8 self-echo suppression (PLAN §14.1, D6): ids of mutations THIS client
@@ -223,7 +242,8 @@ const restoreFocus = (snapshot: FieldSnapshot | null): void => {
  * resyncs are skipped in that state — refetching into the field being edited
  * is what made typing feel unresponsive (PLAN §14.1 B8); the debounced save
  * is the source of truth until blur. B12 extends the skip set to the inline
- * item-edit input (PLAN §14.4) — a remote echo must not eat an open edit.
+ * item-edit input (PLAN §14.4); v0.3 §15.5 extends it to the table cell
+ * editor and column-title editor — a remote echo must not eat an open edit.
  */
 const isEditingDocFields = (): boolean => {
   const active = document.activeElement;
@@ -232,7 +252,9 @@ const isEditingDocFields = (): boolean => {
     appRoot.contains(active) &&
     (active.classList.contains('title-input') ||
       active.classList.contains('note-editor') ||
-      active.classList.contains('item-edit'))
+      active.classList.contains('item-edit') ||
+      active.classList.contains('cell-edit') ||
+      active.classList.contains('col-title-edit'))
   );
 };
 
@@ -315,9 +337,16 @@ const newDocToolbar = (): HTMLElement => {
     { class: 'toolbar' },
     element('button', { id: 'new-note', class: 'btn' }, '+ Note'),
     element('button', { id: 'new-checklist', class: 'btn btn-accent' }, '+ Checklist'),
+    // v0.3 §15.2: appended after the other two; opens the setup dialog
+    // (columns + titles) instead of creating immediately.
+    element('button', { id: 'new-table', class: 'btn' }, '+ Table'),
   );
   toolbar.addEventListener('click', (ev) => {
     const buttonId = (ev.target as HTMLElement).id;
+    if (buttonId === 'new-table') {
+      tableSetupDialog(createTableDoc);
+      return;
+    }
     const kind = buttonId === 'new-note' ? 'note' : buttonId === 'new-checklist' ? 'checklist' : null;
     if (!kind) return;
     // explicit type: an un-annotated literal would widen `kind` back to string
@@ -337,11 +366,35 @@ const newDocToolbar = (): HTMLElement => {
   return toolbar;
 };
 
+/**
+ * v0.3 §15.2: create a table doc from the setup dialog's column titles
+ * (each trimmed server-side). Same queue/offline contract as the other
+ * create buttons — offline the POST rides the outbox and the doc appears
+ * after the replay resync.
+ */
+const createTableDoc = (columns: string[]): void => {
+  const body: CreateDocBody = { kind: 'table', title: 'Untitled table', columns };
+  if (queueIfOffline('POST', '/api/docs', body)) {
+    toast('Table queued — syncs when online');
+    return;
+  }
+  void api
+    .createDoc(body)
+    .then((doc) => {
+      location.hash = `#/doc/${doc.id}`;
+    })
+    .catch((err) => reportError('Create', err));
+};
+
 const docCard = (doc: DocSummary): HTMLElement => {
+  // v0.3 §15.2: table cards show the row count; the badge class follows the
+  // kind automatically (`badge-table` gets its CSS tone in styles.css).
   const meta =
     doc.kind === 'checklist'
       ? `${doc.doneCount}/${doc.itemCount} done`
-      : new Date(doc.updatedAt).toLocaleString();
+      : doc.kind === 'table'
+        ? `${doc.rowCount} row${doc.rowCount === 1 ? '' : 's'}`
+        : new Date(doc.updatedAt).toLocaleString();
   const card = element(
     'li',
     { class: 'card', tabindex: '0' },
@@ -391,6 +444,10 @@ const docCard = (doc: DocSummary): HTMLElement => {
 const docView = async (id: string): Promise<HTMLElement> => {
   // B8: doc + items fetched in parallel — one round-trip before the view can
   // render (checklists need both; for notes the items call returns []).
+  // v0.3 §15.5: table docs render from their table data. The kind is only
+  // known after getDoc, so the table payload is a second fetch; the parallel
+  // items call above returns [] for tables and goes unused (keeping it is
+  // what preserves B8's parallel pair for notes/checklists).
   const [doc, items] = await Promise.all([api.getDoc(id), api.listItems(id)]);
   const saveField = (field: 'title' | 'content') =>
     debounce((value: string): void => saveDocField(doc.id, field, value), 500);
@@ -407,6 +464,12 @@ const docView = async (id: string): Promise<HTMLElement> => {
   titleInput.addEventListener('blur', (ev) => scheduleResyncAfterEdit(ev));
 
   const toggle = privateToggle(doc);
+  const body =
+    doc.kind === 'table'
+      ? tableView(doc, await api.getTable(doc.id))
+      : doc.kind === 'note'
+        ? noteEditor(doc)
+        : checklistView(doc, items);
   return element(
     'div',
     { class: 'view' },
@@ -418,7 +481,7 @@ const docView = async (id: string): Promise<HTMLElement> => {
       element('span', { class: 'save-indicator', 'aria-hidden': 'true' }),
       ...(toggle ? [toggle] : []),
     ),
-    doc.kind === 'note' ? noteEditor(doc) : checklistView(doc, items),
+    body,
   );
 };
 
@@ -836,6 +899,789 @@ const itemRow = (
   return row;
 };
 
+// --- table view (v0.3, PLAN §15) -------------------------------------------
+
+/** Card-mode breakpoint (P-T3, confirmed 2026-12-25): ≤640 px AND >3
+ *  columns → stacked cards. 640 px over the checklist's 480 px because
+ *  tables get cramped earlier. */
+const CARD_MODE_QUERY = '(max-width: 640px)';
+
+/**
+ * Viewport-update callback for the mounted table view (set by tableView).
+ * One module-scope matchMedia listener instead of a per-view one — no leak;
+ * the callback checks isConnected, so a stale one is a no-op.
+ */
+let tableViewportUpdate: (() => void) | null = null;
+window.matchMedia(CARD_MODE_QUERY).addEventListener('change', () => tableViewportUpdate?.());
+
+/** Pure helpers (§15.5) — the sum rule is P-T2 (confirmed 2026-12-25). */
+
+/** Whole-cell URL match (P-T4): http(s) only; no mid-text linking, no
+ *  bare `www.` prefixes. The server stores cell text either way — this is
+ *  render-time detection only. */
+const isUrlCell = (text: string): URL | null => {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  try {
+    const url = new URL(trimmed);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url : null;
+  } catch {
+    return null;
+  }
+};
+
+const isNumericText = (text: string): boolean => {
+  const trimmed = text.trim();
+  return trimmed !== '' && Number.isFinite(Number(trimmed));
+};
+
+/** P-T2: a column qualifies when at least one cell is numeric AND the
+ *  numeric cells are a strict majority of the non-empty cells. Empty and
+ *  non-numeric cells are ignored — they neither qualify nor contribute. */
+const isNumericColumn = (rows: TableRow[], columnId: string): boolean => {
+  const nonEmpty = rows
+    .map((row) => row.cells[columnId] ?? '')
+    .filter((value) => value.trim() !== '');
+  const numeric = nonEmpty.filter(isNumericText).length;
+  return numeric > 0 && numeric > nonEmpty.length / 2;
+};
+
+/** The sum adds up only the numeric cells (P-T2). */
+const columnSum = (rows: TableRow[], columnId: string): number =>
+  rows.reduce((sum, row) => {
+    const value = (row.cells[columnId] ?? '').trim();
+    return isNumericText(value) ? sum + Number(value) : sum;
+  }, 0);
+
+/** Kills float noise (0.1 + 0.2 → "0.3", not "0.30000000000000004"). */
+const formatSum = (sum: number): string => String(Math.round(sum * 1e6) / 1e6);
+
+/** Cell content (shared by table cells and card fields): URL → underlined
+ *  link (the user asked for the underline explicitly), everything else
+ *  plain text rendered via textContent. */
+const cellContent = (text: string): Node => {
+  const url = isUrlCell(text);
+  return url
+    ? element(
+        'a',
+        { class: 'cell-link', href: url.href, target: '_blank', rel: 'noopener noreferrer' },
+        text,
+      )
+    : element('span', { class: 'cell-text' }, text);
+};
+
+/**
+ * Table creation dialog (§15.2): a "Columns" number input (1..50, default
+ * 3) + that many title inputs prefilled "Column 1..N". Changing the count
+ *  syncs the list — already-typed titles are preserved, new ones append,
+ *  trailing ones drop. Create hands the titles to `onCreate` (the server
+ *  trims each). Themed <dialog> with the confirmDialog chrome — no native
+ *  confirm, no inline styles.
+ */
+const tableSetupDialog = (onCreate: (columns: string[]) => void): void => {
+  const dialog = element('dialog', { class: 'table-setup-dialog' });
+  const titleInputs: HTMLInputElement[] = [];
+  const titlesZone = element('div', { class: 'setup-titles' });
+
+  const syncTitles = (count: number): void => {
+    while (titleInputs.length < count) {
+      const index = titleInputs.length;
+      const input = element('input', {
+        class: 'add-input setup-col-title',
+        type: 'text',
+        value: `Column ${index + 1}`,
+        'aria-label': `Column ${index + 1} title`,
+        autocomplete: 'off',
+      });
+      titleInputs.push(input);
+      titlesZone.append(input);
+    }
+    while (titleInputs.length > count) titleInputs.pop()?.remove();
+  };
+
+  const countInput = element('input', {
+    id: 'setup-columns',
+    class: 'setup-count',
+    type: 'number',
+    min: '1',
+    max: '50',
+    value: '3',
+    'aria-label': 'Number of columns',
+  });
+  countInput.addEventListener('input', () => {
+    if (countInput.value === '') return; // mid-typing — wait for a valid value
+    const parsed = Number(countInput.value);
+    if (!Number.isInteger(parsed)) return;
+    syncTitles(Math.min(50, Math.max(1, parsed)));
+  });
+
+  const closeDialog = (): void => {
+    dialog.close();
+    dialog.remove();
+  };
+  const createButton = element('button', { class: 'btn btn-accent', type: 'button' }, 'Create');
+  createButton.addEventListener('click', () => {
+    // re-sync from the field first — covers a value typed without an input
+    // event landing (paste edge cases); then the titles ride as typed.
+    if (countInput.value !== '') {
+      const parsed = Number(countInput.value);
+      if (Number.isInteger(parsed)) syncTitles(Math.min(50, Math.max(1, parsed)));
+    }
+    const titles = titleInputs.map((input) => input.value);
+    closeDialog();
+    onCreate(titles);
+  });
+  const cancelButton = element('button', { class: 'btn btn-ghost', type: 'button' }, 'Cancel');
+  cancelButton.addEventListener('click', closeDialog);
+
+  dialog.append(
+    element(
+      'div',
+      { class: 'table-setup-card' },
+      element('h2', { class: 'setup-heading' }, 'New table'),
+      element(
+        'div',
+        { class: 'setup-row' },
+        element('label', { for: 'setup-columns' }, 'Columns'),
+        countInput,
+      ),
+      titlesZone,
+      element('div', { class: 'setup-actions' }, cancelButton, createButton),
+    ),
+  );
+  // Escape fires the native 'cancel' event; a click landing on the dialog
+  // element itself is a backdrop click (the card swallows the inside) —
+  // same wiring as confirmDialog.
+  dialog.addEventListener('cancel', (ev) => {
+    ev.preventDefault();
+    closeDialog();
+  });
+  dialog.addEventListener('click', (ev) => {
+    if (ev.target === dialog) closeDialog();
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+  syncTitles(3);
+  countInput.focus();
+  countInput.select();
+};
+
+/**
+ * Table doc view (§15.2/§15.5). The local `columns`/`rows` are the view's
+ * source of truth (B8 pattern): every mutation updates the model + DOM and
+ * goes through queueIfOffline → markOwnMutation → api; errors revert +
+ * toast. Success costs no refetch (the doc.upsert echo is suppressed).
+ *
+ * Both layouts (table + cards) are always in the DOM; `.is-cards` on the
+ * root switches which one shows (CSS display:none — also removes the hidden
+ * mode from the a11y tree). The matchMedia listener re-renders on viewport
+ * changes; column-count changes re-render anyway.
+ *
+ * Commits (cell edit, column rename) update in place instead of rebuilding —
+ * the B12 lesson: a view rebuild between mousedown and mouseup swallows the
+ * click that committed the edit.
+ */
+const tableView = (doc: Doc, initialData: TableData): HTMLElement => {
+  let columns = initialData.columns;
+  let rows = initialData.rows;
+
+  const root = element('div', { class: 'table-view' });
+  const bodyZone = element('div', { class: 'table-body' });
+
+  tableViewportUpdate = () => {
+    if (root.isConnected) renderTable();
+  };
+
+  const cardModeActive = (): boolean =>
+    window.matchMedia(CARD_MODE_QUERY).matches && columns.length > 3;
+
+  // --- in-place DOM updaters (no rebuild — gesture chains survive) --------
+
+  /** Both layouts' containers for one cell (table cell / card field value). */
+  const cellContainers = (rowId: string, columnId: string): HTMLElement[] => [
+    ...root.querySelectorAll<HTMLElement>(
+      `tr.table-row[data-row-id="${rowId}"] td.table-cell[data-cell="${columnId}"]`,
+    ),
+    ...root.querySelectorAll<HTMLElement>(
+      `.table-card[data-row-id="${rowId}"] .table-card-field[data-cell="${columnId}"] .card-field-value`,
+    ),
+  ];
+
+  const setCellDom = (rowId: string, columnId: string, text: string): void => {
+    for (const container of cellContainers(rowId, columnId)) {
+      container.querySelector('.cell-text, .cell-link, .cell-edit')?.remove();
+      container.append(cellContent(text));
+    }
+  };
+
+  const setColumnTitleDom = (columnId: string, title: string): void => {
+    const display = title || '(untitled)';
+    root.querySelectorAll<HTMLElement>(`.col-title[data-col="${columnId}"]`).forEach((el) => {
+      el.textContent = display;
+      el.classList.toggle('col-untitled', title === '');
+    });
+  };
+
+  // --- mutations (§15.2; all: queueIfOffline → markOwnMutation → api) -----
+
+  const addColumn = (): void => {
+    const path = `/api/docs/${encodeURIComponent(doc.id)}/table/columns`;
+    if (queueIfOffline('POST', path, { title: '' })) {
+      toast('Column queued — syncs when online'); // no server id offline
+      return;
+    }
+    markOwnMutation(`doc:${doc.id}`);
+    void api
+      .createColumn(doc.id, '')
+      .then((column) => {
+        columns = [...columns, column];
+        renderTable();
+      })
+      .catch((err) => reportError('Add column', err));
+  };
+
+  /** §15.2: a move is an adjacent swap, committed as the full ordered id
+   *  list via the bulk reorder endpoint (B13 pattern: optimistic local
+   *  reorder + re-render, revert + toast on error). One mechanism for table
+   *  AND card mode (P-T1 — no horizontal drag). */
+  const moveColumn = (columnId: string, direction: -1 | 1): void => {
+    const index = columns.findIndex((column) => column.id === columnId);
+    const target = index + direction;
+    if (index === -1 || target < 0 || target >= columns.length) return;
+    const before = columns;
+    const next = [...columns];
+    [next[index], next[target]] = [next[target], next[index]];
+    columns = next;
+    renderTable(); // optimistic (B13)
+    const ids = columns.map((column) => column.id);
+    const path = `/api/docs/${encodeURIComponent(doc.id)}/table/columns/reorder`;
+    if (queueIfOffline('PATCH', path, { ids })) {
+      toast('Reorder queued — syncs when online');
+      return; // order stays until the replay; the flush resyncs (server = truth)
+    }
+    // Echo suppression keys on the doc (the table mutations all publish
+    // doc.upsert) — same trade-off class as B13/D6: other doc-level events
+    // on this doc inside ECHO_SUPPRESS_MS are suppressed too.
+    markOwnMutation(`doc:${doc.id}`);
+    void api
+      .reorderColumns(doc.id, ids)
+      .catch((err) => {
+        columns = before;
+        renderTable(); // local rebuild: columns go back to the pre-move order
+        reportError('Reorder', err);
+      });
+  };
+
+  const deleteColumn = (column: TableColumn): void => {
+    if (columns.length <= 1) return; // server 400s too; the ✕ is disabled in the UI
+    const title = column.title || '(untitled)';
+    // Column deletion destroys a whole column of data — it confirms (P-T6
+    // class: in-app dialog, never native confirm).
+    void confirmDialog(
+      `Delete column "${title}" and its ${rows.length} value${rows.length === 1 ? '' : 's'}?`,
+      { confirm: 'Delete', cancel: 'Cancel' },
+    ).then((confirmed) => {
+      if (!confirmed) return;
+      const path = `/api/table-columns/${encodeURIComponent(column.id)}`;
+      if (queueIfOffline('DELETE', path, null)) {
+        toast('Delete queued — syncs when online'); // column stays until replay+resync
+        return;
+      }
+      const before = columns;
+      columns = columns.filter((candidate) => candidate.id !== column.id);
+      renderTable(); // optimistic
+      markOwnMutation(`doc:${doc.id}`);
+      void api
+        .deleteColumn(column.id)
+        .catch((err) => {
+          columns = before;
+          renderTable();
+          reportError('Delete column', err);
+        });
+    });
+  };
+
+  /** §15.2: optimistic temp row (the item-add pattern) — shown instantly,
+   *  swapped for the real row on the 201. Offline it queues and the
+   *  post-flush resync is the truth. */
+  const addRow = (): void => {
+    const tempId = `pending-${crypto.randomUUID()}`;
+    const docPending = pendingTableRows.get(doc.id) ?? new Map<string, boolean>();
+    pendingTableRows.set(doc.id, docPending);
+    docPending.set(tempId, true);
+    renderTable();
+    const path = `/api/docs/${encodeURIComponent(doc.id)}/table/rows`;
+    if (queueIfOffline('POST', path, null)) {
+      return; // temp row stays in pendingTableRows until the replay resync
+    }
+    markOwnMutation(`doc:${doc.id}`);
+    void api
+      .createRow(doc.id)
+      .then((row) => {
+        docPending.delete(tempId);
+        if (docPending.size === 0) pendingTableRows.delete(doc.id);
+        rows = [...rows, row];
+        renderTable(); // local rebuild: temp row → real row
+      })
+      .catch((err) => {
+        docPending.delete(tempId);
+        if (docPending.size === 0) pendingTableRows.delete(doc.id);
+        renderTable(); // revert: the temp row disappears
+        reportError('Add row', err);
+      });
+  };
+
+  const deleteRow = (row: TableRow): void => {
+    // Row delete confirms too (P-T6 revised 2026-12-25 — same dialog as
+    // column delete; no native confirm anywhere).
+    void confirmDialog('Delete this row?', { confirm: 'Delete', cancel: 'Cancel' }).then(
+      (confirmed) => {
+        if (!confirmed) return;
+        const path = `/api/table-rows/${encodeURIComponent(row.id)}`;
+        if (queueIfOffline('DELETE', path, null)) {
+          toast('Delete queued — syncs when online'); // row stays until replay+resync
+          return;
+        }
+        const before = rows;
+        rows = rows.filter((candidate) => candidate.id !== row.id);
+        renderTable(); // optimistic
+        markOwnMutation(`doc:${doc.id}`);
+        void api
+          .deleteRow(row.id)
+          .catch((err) => {
+            rows = before;
+            renderTable();
+            reportError('Delete row', err);
+          });
+      },
+    );
+  };
+
+  /** B12 pattern (§15.5): click/tap the column title → inline input
+   *  (`.col-title-edit` — in the skip-resync set). Enter/blur commits
+   *  (empty-after-trim allowed — a column may have an empty title, P-T8),
+   *  Escape cancels, no-op when unchanged. In-place via setColumnTitleDom —
+   *  a following click isn't swallowed. */
+  const startColumnRename = (column: TableColumn, titleSpan: HTMLElement): void => {
+    if (titleSpan.parentElement?.querySelector('.col-title-edit')) return;
+    const original = column.title;
+    const edit = element('input', {
+      class: 'col-title-edit',
+      type: 'text',
+      value: original,
+      'aria-label': 'Column title',
+      autocomplete: 'off',
+    });
+    let settled = false;
+    const finish = (draft: string | null): void => {
+      if (settled) return; // Enter + blur would otherwise double-commit
+      settled = true;
+      edit.replaceWith(titleSpan);
+      if (draft === null) return; // Escape: cancel, no write
+      const title = draft.trim();
+      if (title === original) return; // unchanged: nothing to write
+      column.title = title; // optimistic
+      setColumnTitleDom(column.id, title);
+      const path = `/api/table-columns/${encodeURIComponent(column.id)}`;
+      if (queueIfOffline('PATCH', path, { title })) {
+        return; // the new title stays until the replay + resync confirms it
+      }
+      markOwnMutation(`doc:${doc.id}`);
+      void api
+        .updateColumn(column.id, title)
+        .catch((err) => {
+          column.title = original;
+          setColumnTitleDom(column.id, original);
+          reportError('Rename', err);
+        });
+    };
+    edit.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        finish(edit.value);
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        finish(null);
+      }
+    });
+    edit.addEventListener('blur', () => finish(edit.value));
+    titleSpan.replaceWith(edit);
+    edit.focus();
+  };
+
+  /** §15.2: click/tap a cell → inline text input (`.cell-edit` — in the
+   *  skip-resync set). Enter/blur commits the draft verbatim (P-T8: no
+   *  trim; '' clears), Escape cancels, no-op when unchanged. Optimistic
+   *  model + DOM in BOTH layouts (setCellDom) + sums recompute; revert +
+   *  toast on error. */
+  const startCellEdit = (rowId: string, columnId: string): void => {
+    if (root.querySelector('.cell-edit')) return; // an edit is already open
+    const row = rows.find((candidate) => candidate.id === rowId);
+    if (!row) return; // temp row (no server id yet) — nothing to edit
+    const original = row.cells[columnId] ?? '';
+    const edit = element('input', {
+      class: 'cell-edit',
+      type: 'text',
+      value: original,
+      'aria-label': 'Cell value',
+      autocomplete: 'off',
+    });
+    let settled = false;
+    const finish = (draft: string | null): void => {
+      if (settled) return; // Enter + blur would otherwise double-commit
+      settled = true;
+      edit.remove();
+      const text = draft === null ? original : draft; // Escape → restore display
+      setCellDom(rowId, columnId, text);
+      if (draft === null || draft === original) return; // cancel / unchanged
+      row.cells[columnId] = draft; // optimistic, verbatim
+      setCellDom(rowId, columnId, draft);
+      renderSums(); // sums recompute on every local model change (§15.2)
+      const path = `/api/table-rows/${encodeURIComponent(rowId)}`;
+      if (queueIfOffline('PATCH', path, { cells: { [columnId]: draft } })) {
+        return; // the new value stays until the replay + resync confirms it
+      }
+      markOwnMutation(`doc:${doc.id}`);
+      void api
+        .updateRowCells(rowId, { [columnId]: draft })
+        .catch((err) => {
+          row.cells[columnId] = original;
+          setCellDom(rowId, columnId, original);
+          renderSums();
+          reportError('Update', err);
+        });
+    };
+    edit.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        finish(edit.value);
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        finish(null);
+      }
+    });
+    edit.addEventListener('blur', () => finish(edit.value));
+    // The editor opens in the VISIBLE layout only; the hidden one keeps the
+    // old text until the next renderTable (the matchMedia listener guarantees
+    // a re-render before it can become visible).
+    const visible = root.querySelector<HTMLElement>(
+      cardModeActive()
+        ? `.table-card[data-row-id="${rowId}"] .table-card-field[data-cell="${columnId}"] .card-field-value`
+        : `tr.table-row[data-row-id="${rowId}"] td.table-cell[data-cell="${columnId}"]`,
+    );
+    visible?.querySelector('.cell-text, .cell-link')?.replaceWith(edit);
+    edit.focus();
+  };
+
+  // --- sums (§15.2, P-T2) — pure derived data, recomputed on every change -
+
+  /** Per column: the formatted total when it qualifies for the sum row,
+   *  null otherwise. */
+  const columnSums = (): Array<{ column: TableColumn; sum: string | null }> =>
+    columns.map((column) => ({
+      column,
+      sum: isNumericColumn(rows, column.id) ? formatSum(columnSum(rows, column.id)) : null,
+    }));
+
+  const buildSumsFoot = (): HTMLElement | null => {
+    const sums = columnSums();
+    if (!sums.some((entry) => entry.sum !== null)) return null;
+    return element(
+      'tfoot',
+      {},
+      element(
+        'tr',
+        { class: 'table-sums' },
+        element('td', { class: 'sum-label' }, 'Sum'),
+        // One cell per column (qualifying → total, else empty); the title
+        // names the column so the total is unambiguous even though the
+        // leading "Sum" label cell shifts the row one position right.
+        ...sums.map((entry) =>
+          element(
+            'td',
+            {
+              'data-col': entry.column.id,
+              title: `Sum of "${entry.column.title || '(untitled)'}"`,
+            },
+            entry.sum ?? '',
+          ),
+        ),
+      ),
+    );
+  };
+
+  /** Card mode: sums render as a final "Sum" card (label + value per
+   *  qualifying column). */
+  const buildSumsCard = (): HTMLElement | null => {
+    const qualifying = columnSums().filter((entry) => entry.sum !== null);
+    if (qualifying.length === 0) return null;
+    return element(
+      'div',
+      { class: 'table-sums-card' },
+      ...qualifying.map((entry) =>
+        element(
+          'div',
+          { class: 'table-sum-field', 'data-col': entry.column.id },
+          element('span', { class: 'card-field-label' }, entry.column.title || '(untitled)'),
+          element('span', { class: 'table-sum-value' }, entry.sum ?? ''),
+        ),
+      ),
+    );
+  };
+
+  /** In-place sums update after a cell edit (no row rebuild). */
+  const renderSums = (): void => {
+    const table = root.querySelector<HTMLTableElement>('table.table-el');
+    table?.querySelector('tfoot')?.remove();
+    const foot = buildSumsFoot();
+    if (foot && table) (table.querySelector('tbody') ?? table).after(foot);
+    const cards = root.querySelector<HTMLElement>('.table-cards');
+    cards?.querySelector('.table-sums-card')?.remove();
+    const sumsCard = buildSumsCard();
+    if (sumsCard && cards) cards.append(sumsCard);
+  };
+
+  // --- builders ------------------------------------------------------------
+
+  const columnHead = (column: TableColumn, index: number): HTMLElement => {
+    const titleSpan = element(
+      'span',
+      {
+        class: `col-title${column.title === '' ? ' col-untitled' : ''}`,
+        'data-col': column.id,
+        title: 'Click to rename',
+      },
+      column.title || '(untitled)',
+    );
+    titleSpan.addEventListener('click', () => startColumnRename(column, titleSpan));
+    const moveButton = (direction: -1 | 1, atEdge: boolean): HTMLElement => {
+      const button = element(
+        'button',
+        {
+          class: `btn btn-ghost ${direction === -1 ? 'btn-col-move-left' : 'btn-col-move-right'}`,
+          type: 'button',
+          'aria-label': `Move "${column.title || '(untitled)'}" ${direction === -1 ? 'left' : 'right'}`,
+        },
+        direction === -1 ? '‹' : '›',
+      );
+      if (atEdge) button.disabled = true; // first column's ‹ / last's ›
+      button.addEventListener('click', () => moveColumn(column.id, direction));
+      return button;
+    };
+    const deleteButton = element(
+      'button',
+      {
+        class: 'btn btn-ghost btn-col-delete',
+        type: 'button',
+        title: 'Delete column',
+        'aria-label': `Delete column "${column.title || '(untitled)'}"`,
+      },
+      '✕',
+    );
+    if (columns.length <= 1) deleteButton.disabled = true; // last column: server 400s
+    deleteButton.addEventListener('click', () => deleteColumn(column));
+    return element(
+      'th',
+      { class: 'table-col', 'data-col-id': column.id },
+      titleSpan,
+      element(
+        'div',
+        { class: 'col-actions' },
+        moveButton(-1, index === 0),
+        moveButton(1, index === columns.length - 1),
+        deleteButton,
+      ),
+    );
+  };
+
+  const tableRowElement = (row: TableRow): HTMLElement => {
+    const tr = element('tr', { class: 'table-row', 'data-row-id': row.id });
+    for (const column of columns) {
+      const td = element('td', { class: 'table-cell', 'data-cell': column.id });
+      td.append(cellContent(row.cells[column.id] ?? ''));
+      // Cell tap → inline edit; a link click navigates instead (P-T4).
+      td.addEventListener('click', (ev) => {
+        if ((ev.target as HTMLElement).closest('a')) return;
+        startCellEdit(row.id, column.id);
+      });
+      tr.append(td);
+    }
+    const deleteButton = element(
+      'button',
+      { class: 'btn btn-ghost btn-row-delete', type: 'button', title: 'Delete row', 'aria-label': 'Delete row' },
+      '✕',
+    );
+    deleteButton.addEventListener('click', () => deleteRow(row));
+    tr.append(element('td', { class: 'table-cell-row-delete' }, deleteButton));
+    return tr;
+  };
+
+  /** Card mode (§15.2): fields stacked vertically — label row (column title
+   *  + small ‹ › move buttons, nothing else) over the value (tap → inline
+   *  edit); a ✕ sits on the card. */
+  const cardElement = (row: TableRow): HTMLElement => {
+    const card = element('div', { class: 'table-card', 'data-row-id': row.id });
+    columns.forEach((column, index) => {
+      const titleSpan = element(
+        'span',
+        {
+          class: `col-title${column.title === '' ? ' col-untitled' : ''}`,
+          'data-col': column.id,
+          title: 'Click to rename',
+        },
+        column.title || '(untitled)',
+      );
+      titleSpan.addEventListener('click', () => startColumnRename(column, titleSpan));
+      const moveButton = (direction: -1 | 1, atEdge: boolean): HTMLElement => {
+        const button = element(
+          'button',
+          {
+            class: `btn btn-ghost ${direction === -1 ? 'card-field-move-left' : 'card-field-move-right'}`,
+            type: 'button',
+            'aria-label': `Move "${column.title || '(untitled)'}" ${direction === -1 ? 'left' : 'right'}`,
+          },
+          direction === -1 ? '‹' : '›',
+        );
+        if (atEdge) button.disabled = true;
+        button.addEventListener('click', () => moveColumn(column.id, direction));
+        return button;
+      };
+      const value = element('div', { class: 'card-field-value' });
+      value.append(cellContent(row.cells[column.id] ?? ''));
+      value.addEventListener('click', (ev) => {
+        if ((ev.target as HTMLElement).closest('a')) return;
+        startCellEdit(row.id, column.id);
+      });
+      card.append(
+        element(
+          'div',
+          { class: 'table-card-field', 'data-cell': column.id },
+          element(
+            'div',
+            { class: 'card-field-label' },
+            titleSpan,
+            moveButton(-1, index === 0),
+            moveButton(1, index === columns.length - 1),
+          ),
+          value,
+        ),
+      );
+    });
+    const deleteButton = element(
+      'button',
+      { class: 'btn btn-ghost btn-row-delete', type: 'button', title: 'Delete row', 'aria-label': 'Delete row' },
+      '✕',
+    );
+    deleteButton.addEventListener('click', () => deleteRow(row));
+    card.append(deleteButton);
+    return card;
+  };
+
+  /** Optimistic temp rows (data-temp-id — the 201 swap finds them; a resync
+   *  replaces them otherwise). Inert: no server id yet, nothing to edit. */
+  const tempTableRow = (tempId: string): HTMLElement =>
+    element(
+      'tr',
+      { class: 'table-row table-row-pending', 'data-temp-id': tempId },
+      ...columns.map((column) =>
+        element('td', { class: 'table-cell', 'data-cell': column.id }, element('span', { class: 'cell-text' }, '')),
+      ),
+      element('td', { class: 'table-cell-row-delete' }, ''),
+    );
+
+  const tempCardRow = (tempId: string): HTMLElement =>
+    element(
+      'div',
+      { class: 'table-card table-row-pending', 'data-temp-id': tempId },
+      ...columns.map((column) =>
+        element(
+          'div',
+          { class: 'table-card-field', 'data-cell': column.id },
+          element(
+            'div',
+            { class: 'card-field-label' },
+            element(
+              'span',
+              { class: `col-title${column.title === '' ? ' col-untitled' : ''}`, 'data-col': column.id },
+              column.title || '(untitled)',
+            ),
+          ),
+          element('div', { class: 'card-field-value' }, element('span', { class: 'cell-text' }, '')),
+        ),
+      ),
+    );
+
+  /** A real <table> for semantics/a11y (§15.2), wrapped for horizontal
+   *  scroll when columns outgrow the viewport. */
+  const buildTable = (): HTMLElement => {
+    const foot = buildSumsFoot();
+    const pending = pendingTableRows.get(doc.id);
+    return element(
+      'div',
+      { class: 'table-scroll' },
+      element(
+        'table',
+        { class: 'table-el' },
+        element('thead', {}, element('tr', {}, ...columns.map(columnHead))),
+        element(
+          'tbody',
+          {},
+          ...rows.map(tableRowElement),
+          ...(pending ? [...pending.keys()].map(tempTableRow) : []),
+        ),
+        ...(foot ? [foot] : []),
+      ),
+    );
+  };
+
+  const buildCards = (): HTMLElement => {
+    const pending = pendingTableRows.get(doc.id);
+    const sumsCard = buildSumsCard();
+    return element(
+      'div',
+      { class: 'table-cards' },
+      ...rows.map(cardElement),
+      ...(pending ? [...pending.keys()].map(tempCardRow) : []),
+      ...(sumsCard ? [sumsCard] : []),
+    );
+  };
+
+  /** Full local rebuild (both layouts + sums + empty state). Used for
+   *  structural changes and viewport changes — NOT for commits (those stay
+   *  in place; see the header comment). */
+  const renderTable = (): void => {
+    root.dataset.cols = String(columns.length);
+    root.classList.toggle('is-cards', cardModeActive());
+    const pending = pendingTableRows.get(doc.id);
+    const hasRows = rows.length > 0 || (pending?.size ?? 0) > 0;
+    bodyZone.replaceChildren(
+      ...(hasRows ? [] : [element('p', { class: 'empty' }, 'No rows yet — add the first one.')]),
+      buildTable(),
+      buildCards(),
+    );
+  };
+
+  const addRowButton = element(
+    'button',
+    { class: 'btn btn-accent btn-add-row', type: 'button' },
+    '+ Row',
+  );
+  addRowButton.addEventListener('click', addRow);
+  const addColumnButton = element(
+    'button',
+    { class: 'btn btn-ghost btn-add-column', type: 'button' },
+    '+ Column',
+  );
+  addColumnButton.addEventListener('click', addColumn);
+
+  renderTable();
+  root.append(
+    element('div', { class: 'table-toolbar' }, addRowButton, addColumnButton),
+    bodyZone,
+  );
+  return root;
+};
+
 // --- offline outbox (B5) ------------------------------------------------------
 
 let flushing = false;
@@ -860,6 +1706,7 @@ const flushQueued = async (): Promise<void> => {
       // server state is now authoritative for everything we queued — temp rows
       // from offline adds get replaced by the resync below
       pendingAdds.clear();
+      pendingTableRows.clear(); // v0.3: same for optimistic table rows
       if (synced > 0) toast(`Synced ${synced} offline change${synced === 1 ? '' : 's'}`);
       resync();
     }
@@ -981,6 +1828,7 @@ const renderUserArea = (): void => {
         eventStream?.close();
         eventStream = null;
         pendingAdds.clear();
+        pendingTableRows.clear(); // v0.3
         // Clear the SW's cached API data so the next user on a shared device
         // is not served the previous user's data offline (best-effort).
         void navigator.serviceWorker?.ready

@@ -12,6 +12,9 @@ import type {
   CreateDocBody,
   UpdateDocBody,
   UpdateItemBody,
+  TableData,
+  TableColumn,
+  TableRow,
 } from '../shared/types.js';
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -70,5 +73,40 @@ export const api = {
     request<void>(`/api/docs/${encodeURIComponent(docId)}/items/reorder`, {
       method: 'PATCH',
       body: JSON.stringify({ ids }),
+    }),
+  // --- tables (v0.3, PLAN §15.4) — thin fetch wrappers, same pattern ---
+  getTable: (docId: string) =>
+    request<TableData>(`/api/docs/${encodeURIComponent(docId)}/table`),
+  createColumn: (docId: string, title = '') =>
+    request<TableColumn>(`/api/docs/${encodeURIComponent(docId)}/table/columns`, {
+      method: 'POST',
+      body: JSON.stringify({ title }),
+    }),
+  updateColumn: (columnId: string, title: string) =>
+    request<TableColumn>(`/api/table-columns/${encodeURIComponent(columnId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title }),
+    }),
+  deleteColumn: (columnId: string) =>
+    request<void>(`/api/table-columns/${encodeURIComponent(columnId)}`, {
+      method: 'DELETE',
+    }),
+  reorderColumns: (docId: string, ids: string[]) =>
+    request<void>(`/api/docs/${encodeURIComponent(docId)}/table/columns/reorder`, {
+      method: 'PATCH',
+      body: JSON.stringify({ ids }),
+    }),
+  createRow: (docId: string) =>
+    request<TableRow>(`/api/docs/${encodeURIComponent(docId)}/table/rows`, {
+      method: 'POST',
+    }),
+  updateRowCells: (rowId: string, cells: Record<string, string>) =>
+    request<TableRow>(`/api/table-rows/${encodeURIComponent(rowId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ cells }),
+    }),
+  deleteRow: (rowId: string) =>
+    request<void>(`/api/table-rows/${encodeURIComponent(rowId)}`, {
+      method: 'DELETE',
     }),
 };

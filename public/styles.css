@@ -225,6 +225,8 @@ html, body {
 }
 .badge-note { color: var(--accent); }
 .badge-checklist { color: var(--accent-2); }
+/* v0.3 §15.2: table cards — accent-2 tone, styled like the other kind badges */
+.badge-table { color: var(--accent-2); }
 .badge-private { border-color: transparent; padding: 2px 4px; }
 
 .empty { color: var(--muted); text-align: center; padding: 40px 0; }
@@ -410,4 +412,210 @@ html, body {
 @keyframes confirm-in {
   from { opacity: 0; transform: translateY(8px) scale(0.97); }
   to { opacity: 1; transform: none; }
+}
+
+/* --- tables (v0.3, PLAN §15) — design tokens only, no inline styles
+   (CSP style-src 'self' blocks style attributes) --- */
+
+.table-view { display: flex; flex-direction: column; gap: 10px; }
+.table-toolbar { display: flex; gap: 8px; }
+
+/* table layout (desktop / ≤3 columns): a real <table> for semantics/a11y */
+.table-scroll {
+  overflow-x: auto; /* wide tables scroll instead of crushing */
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.table-el { border-collapse: collapse; width: 100%; }
+
+.table-col {
+  background: var(--panel-2);
+  border-bottom: 1px solid var(--border);
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: top;
+  min-width: 7em;
+}
+/* click/tap → inline rename (B12 pattern); the whole title is the target */
+.col-title {
+  display: block;
+  cursor: text;
+  padding: 4px 6px;
+  border-radius: 6px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.col-title:hover { background: var(--panel); }
+/* empty titles render muted as "(untitled)" (§15.2) */
+.col-untitled { color: var(--muted); font-weight: 400; }
+.col-actions { display: flex; gap: 2px; margin-top: 2px; }
+.table-col .btn {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0 6px;
+  justify-content: center;
+  font-size: 0.85rem;
+}
+.col-title-edit {
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  background: var(--panel);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  padding: 4px 6px;
+}
+.col-title-edit:focus { outline: none; }
+
+.table-cell {
+  border-bottom: 1px solid var(--border);
+  padding: 6px 10px;
+  cursor: text;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+/* empty cells keep tap height (the whole cell is the edit target) */
+.cell-text { display: block; min-height: 1.5em; }
+/* URL cells (P-T4): underlined accent link — the user asked for the
+   underline explicitly; whole-cell match only, render-time detection */
+.cell-link { color: var(--accent); text-decoration: underline; overflow-wrap: anywhere; }
+.cell-edit {
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  background: var(--panel);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  padding: 4px 6px;
+}
+.cell-edit:focus { outline: none; }
+
+.table-cell-row-delete { padding: 2px 4px; text-align: right; }
+.btn-row-delete { min-width: 32px; min-height: 32px; padding: 0; justify-content: center; }
+
+/* sums (§15.2, P-T2): tfoot row — "Sum" label + totals of qualifying
+   columns; non-qualifying columns get an empty cell */
+tfoot .table-sums td {
+  background: var(--panel-2);
+  border-top: 2px solid var(--border);
+  font-weight: 600;
+  padding: 6px 10px;
+}
+tfoot .sum-label { color: var(--muted); }
+
+/* card layout (≤640 px AND >3 columns, P-T3): both layouts are always in
+   the DOM; .is-cards on .table-view switches which shows. display:none also
+   removes the hidden mode from the a11y tree. */
+.table-cards { display: none; flex-direction: column; gap: 10px; }
+.table-view.is-cards .table-cards { display: flex; }
+.table-view.is-cards .table-scroll { display: none; }
+
+.table-card {
+  position: relative;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 44px 12px 12px; /* right padding clears the ✕ */
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.table-card .btn-row-delete { position: absolute; top: 8px; right: 8px; }
+.table-card-field { display: flex; flex-direction: column; gap: 3px; }
+.card-field-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.card-field-label .col-title { flex: 1; min-width: 0; padding: 2px 4px; }
+.card-field-label .btn { min-width: 32px; min-height: 32px; padding: 0; justify-content: center; }
+.card-field-value {
+  min-height: 44px; /* touch target (PLAN §6 rule) */
+  display: flex;
+  align-items: center;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  cursor: text;
+  overflow-wrap: anywhere;
+}
+.card-field-value .cell-text { flex: 1; }
+
+/* sums in card mode: a final "Sum" card (label + value per qualifying col) */
+.table-sums-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.table-sum-field { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.table-sum-field .card-field-label { flex: 1; }
+.table-sum-value { font-weight: 600; }
+
+/* 44 px touch targets on mobile — mirrors the checklist rule */
+@media (max-width: 640px) {
+  .table-col .btn,
+  .card-field-label .btn,
+  .btn-row-delete {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+/* disabled buttons (first/last ‹ ›, last-column ✕): no danger-red hover */
+.btn:disabled { opacity: 0.35; cursor: default; }
+.btn:disabled:hover { border-color: var(--border); color: var(--muted); }
+.table-col .btn:disabled:hover { border-color: transparent; }
+
+/* table setup dialog (§15.2) — themed <dialog>, same chrome as the confirm */
+.table-setup-dialog {
+  border: none;
+  padding: 0;
+  background: transparent;
+  max-width: min(92vw, 26rem);
+  color: var(--text);
+}
+.table-setup-dialog::backdrop { background: rgb(0 0 0 / 0.55); }
+.table-setup-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 10px 34px rgb(0 0 0 / 0.5);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.setup-heading { margin: 0; font-size: 1.1rem; }
+.setup-row { display: flex; align-items: center; gap: 10px; }
+.setup-row label { color: var(--muted); font-size: 0.9rem; white-space: nowrap; }
+.setup-count {
+  width: 5.5em;
+  min-height: 44px;
+  font: inherit;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+}
+.setup-count:focus { outline: none; border-color: var(--accent); }
+.setup-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+.setup-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.setup-actions .btn { min-height: 44px; }
+@media (prefers-reduced-motion: no-preference) {
+  .table-setup-dialog[open] .table-setup-card { animation: confirm-in 150ms ease-out; }
 }

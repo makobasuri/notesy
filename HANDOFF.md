@@ -57,9 +57,16 @@ kind `table`: column create/rename/reorder/delete, rows, URL cells →
 underlined links, auto-sums for numeric columns, mobile card layout (>3
 cols ≤ 640 px), Playwright e2e for this feature only. Batches T1 (server +
 migration + API tests) → T2 (client UI) → T3 (e2e specs + docs wrap-up);
-gates GT1 reviewer / GT2 user / GT3 reviewer+user (§15.8). Eight PROVISIONAL
-decisions listed in §15.10 — **user review before T1 starts** (notably
-P-T1 reorder mechanism, P-T3 card threshold reading, P-T4 URL rule).
+gates GT1 reviewer / GT2 user / GT3 reviewer+user (§15.8). **User review
+2026-12-25:** P-T1/T3/T4/T5 confirmed; P-T2 revised + confirmed (sums:
+strict-majority numeric of non-empty cells, empty/text ignored, sum only
+numeric cells); P-T6 revised + confirmed (row delete also confirms via
+confirmDialog); P-T7/T8 stay provisional (no objection). T1 clarifications
+answered: migration = docs.kind CHECK rebuild (SQLite can't ALTER a CHECK;
+transactional → atomic/retry-safe); routes = 1 existing extension + 8 new,
+1:1 with requested ops. Permissions (twice-hit SQLITE_READONLY quirk)
+hardened in §15.3: dry-run on a byte-copy of the live DB is a T1 acceptance
+criterion; one-uid-per-start-cycle rule. **Awaiting user go for T1.**
 T0 scaffold (this commit): `src/shared/types.ts` table types (complete
 contract), additive `table_columns/rows/cells` schema + `DocSummary.rowCount`
 in `db.ts`, and the verified Playwright harness (`playwright.config.ts`,

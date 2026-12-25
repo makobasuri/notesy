@@ -700,9 +700,8 @@ requirement):
   decision P-T1, §15.10).
 - **Delete:** `✕` per header → `confirmDialog("Delete column "X" and its
   N value(s)?", {Delete, Cancel})` (column deletion destroys a whole
-  column of data — unlike row delete, which follows the item-delete
-  precedent of NO confirmation; P-T6). Last remaining column cannot be
-  deleted (server 400; the `✕` is disabled in the UI).
+  column of data). Last remaining column cannot be deleted (server 400;
+  the `✕` is disabled in the UI).
 
 **Rows:**
 
@@ -710,8 +709,10 @@ requirement):
   pattern — `data-temp-id`, swapped for the real row on the 201), then
   `POST /api/docs/:id/table/rows`. Offline: queued; post-flush resync is
   the truth.
-- Each row has a trailing `✕` cell (delete row, no confirmation, optimistic
-  removal, revert + toast on error).
+- Each row has a trailing `✕` cell → `confirmDialog("Delete this row?",
+  {Delete, Cancel})` (user decision 2026-12-25, P-T6 revised: row delete
+  confirms like column delete — no native confirm, same in-app dialog),
+  then optimistic removal, revert + toast on error.
 - Empty table state: "No rows yet — add the first one." above the add-row
   affordance.
 
@@ -734,14 +735,19 @@ matching only — no mid-text auto-linking, no bare `www.` prefixes (P-T4).
 Non-matching text renders exactly as typed. Link detection is client-side
 render-time only; the server stores text either way.
 
-**Sums:** a column qualifies when it has ≥ 1 non-empty cell (trimmed) and
-EVERY non-empty cell is a finite number (`Number(trimmed)`, `isFinite` —
-so `-5`, `.5`, `1e3` qualify; any non-numeric cell disqualifies; empty
-cells are skipped, not disqualifying — P-T2). When ≥ 1 column qualifies,
-a `<tfoot>` row renders: first cell labeled "Sum", each qualifying column
-shows its total formatted as `Math.round(sum * 1e6) / 1e6` (kills 0.1+0.2
-float noise). Sums recompute on every local model change (cell edit, row
-add/delete, resync) — pure derived data, nothing stored.
+**Sums** (user-revised 2026-12-25, P-T2): a column qualifies when **at
+least one cell is numeric and the numeric cells are a strict majority of
+the non-empty cells** (`numericCount > nonEmptyCount / 2`). Empty and
+non-numeric cells are ignored — they neither disqualify nor contribute.
+The sum adds up **only the numeric cells**. Numeric test per cell:
+`Number(trimmed)` finite (so `-5`, `.5`, `1e3` qualify). Examples:
+`[1, 2, "abc"]` → qualifies, sum 3 · `[1, "abc"]` → no sum (1 of 2 is not
+a majority) · `[1, 2, 3, "abc"]` → qualifies, sum 6. When ≥ 1 column
+qualifies, a `<tfoot>` row renders: first cell labeled "Sum", each
+qualifying column shows its total formatted as
+`Math.round(sum * 1e6) / 1e6` (kills 0.1+0.2 float noise). Sums recompute
+on every local model change (cell edit, row add/delete, resync) — pure
+derived data, nothing stored.
 
 **Mobile card layout:**
 
@@ -798,6 +804,26 @@ so `openDb` gains a guarded migration, the first real one in this project
 **Pre-v0.3-deploy note (HANDOFF/README):** back up `data/notesy.db` before
 the first v0.3 server start — the docs rebuild is the riskiest operation
 in the release (mitigated: transaction + T1 migration test; see §15.9).
+
+**Permissions safety (the recurring SQLITE_READONLY problem — HANDOFF
+"Environment quirks", hit twice: pre-2026-12-23 and at the B12 test):**
+SQLite DDL is transactional, so if the rebuild hits EPERM/SQLITE_READONLY
+mid-way (mixed-uid `data/` ownership; `-wal`/`-shm` recreated 0644 by
+whichever uid connects), the whole migration ROLLBACKs — the DB stays
+exactly at v1 and a retry after fixing ownership is safe (no half-state).
+Operating rules:
+
+1. **Dry-run on a copy first:** T1 byte-copies the live `data/notesy.db`
+   (+ `-wal`/`-shm`) to a scratch location, runs `openDb` against the copy,
+   verifies old docs/items intact and `kind='table'` accepted — before any
+   production start. (The copy only needs read access; agent-side writes
+   to the live set are exactly what broke before.)
+2. **One uid owns a start cycle:** no agent-side server and the user's
+   server against the live DB concurrently. All agent-side verification
+   uses scratch DBs (`:memory:` in unit tests, `data/e2e.db` in e2e).
+3. If SQLITE_READONLY recurs on the live DB: `ls -la data/` + `getfacl`,
+   re-chmod the trio 664 as owner, or move the set aside + restore the
+   backup (HANDOFF quirk section has the full recipe).
 
 `DocSummary` gains `rowCount` (COUNT of `table_rows`; 0 for
 notes/checklists) — **committed in T0** (schema subquery + mapping).
@@ -944,9 +970,9 @@ commit.
 
 | # | Batch | Files | Acceptance criteria | Verify |
 | --- | --- | --- | --- | --- |
-| T1 | Server: table model + API + migration | `src/server/db.ts` (migration v1→v2 per §15.3; the §15.4 function set), `src/server/app.ts` (the 9 routes per §15.4 + `kind` validation update + `doc.upsert` publishes), `test/table.test.ts` (new: endpoint contract incl. validation 400s, visibility 404s, reorder-permutation, last-column 400, rowCount, cascade on doc/row/column delete; plus ONE migration test: v1 fixture DB with a note + checklist survives `openDb` and accepts a table doc) | all §15.4 rows implemented exactly; migration idempotent + tested; existing 38 tests stay green; new tests cover every route's happy + primary error path | `npm run check` exit 0 |
+| T1 | Server: table model + API + migration | `src/server/db.ts` (migration v1→v2 per §15.3; the §15.4 function set), `src/server/app.ts` (the 9 routes per §15.4 + `kind` validation update + `doc.upsert` publishes), `test/table.test.ts` (new: endpoint contract incl. validation 400s, visibility 404s, reorder-permutation, last-column 400, rowCount, cascade on doc/row/column delete; plus ONE migration test: v1 fixture DB with a note + checklist survives `openDb` and accepts a table doc) | all §15.4 rows implemented exactly; migration idempotent + tested; **dry-run per §15.3: byte-copy of the live `data/notesy.db` migrated in a scratch location, docs/items intact + table accepted (recorded in HANDOFF)**; existing 38 tests stay green; new tests cover every route's happy + primary error path | `npm run check` exit 0 |
 | T2 | Client: table UI | `src/client/main.ts` (§15.5 — dialog, tableView, helpers, toolbar, docCard meta, skip-resync set), `src/client/api.ts` (table fetch/mutation wrappers), `public/styles.css` (table + card styles, tokens only, no inline styles), `public/sw.js` (cache v5) | §15.2 UX complete incl. URL links (underlined), sums, ‹ › reorder, inline rename/edit, card mode >3 cols ≤640 px; offline queueing works for every table mutation (queueIfOffline path); check green; e2e smoke green | `npm run check` + `npm run e2e` (smoke) + manual: create table, all column ops, rows, URL cell, sums; 390 px viewport card mode |
-| T3 | E2E: table feature specs + docs wrap-up | `e2e/table.spec.ts` (new), `e2e/helpers.ts` if a login helper earns its place; `HANDOFF.md` + `README.md` (table feature, `npm run e2e`, migration backup note) | specs green, covering: (1) setup dialog creates table w/ N titled columns; (2) column rename/add/delete (+ last-column guard); (3) column reorder persists across reload; (4) add row + cell edit + reload persistence; (5) URL cell → `a.cell-link` with correct href + computed `text-decoration-line: underline`; (6) numeric column → Sum row with correct total; mixed column → no sum; (7) 390 px viewport: 4 cols → cards, 3 cols → table; (8) delete row. Selectors per §15.5 DOM contract. No tests outside the table feature | `npm run e2e` exit 0; `npm run check` exit 0 |
+| T3 | E2E: table feature specs + docs wrap-up | `e2e/table.spec.ts` (new), `e2e/helpers.ts` if a login helper earns its place; `HANDOFF.md` + `README.md` (table feature, `npm run e2e`, migration backup note) | specs green, covering: (1) setup dialog creates table w/ N titled columns; (2) column rename/add/delete (+ last-column guard); (3) column reorder persists across reload; (4) add row + cell edit + reload persistence; (5) URL cell → `a.cell-link` with correct href + computed `text-decoration-line: underline`; (6) numeric column → Sum row with correct total; mixed column → no sum; (7) 390 px viewport: 4 cols → cards, 3 cols → table; (8) delete row (through the confirm dialog). Selectors per §15.5 DOM contract. No tests outside the table feature | `npm run e2e` exit 0; `npm run check` exit 0 |
 
 Gate cadence: GT1 after T1 (reviewer), GT2 after T2 (user manual), GT3
 after T3 (reviewer + user) — §15.8. T2 may not start before GT1 passes
@@ -970,6 +996,7 @@ else warrants it.
 | Risk | Mitigation | Rollback |
 | --- | --- | --- |
 | docs-table rebuild migration corrupts/loses data | single transaction; T1 migration test (v1 fixture: note + checklist preserved, table accepted); **back up `data/notesy.db` before first v0.3 start** (README/HANDOFF note) | restore the backup; `git revert` T1 |
+| Migration hits SQLITE_READONLY/EPERM on the live DB (mixed-uid `data/`, the twice-hit HANDOFF quirk) | SQLite DDL is transactional → atomic rollback, retry-safe (§15.3); T1 dry-run on a byte-copy of the live DB before any production start; one-uid-per-start-cycle rule | fix ownership (chmod 664 trio per HANDOFF recipe) + retry; restore backup in the worst case |
 | main.ts growth hurts reviewability | table section self-contained, pure helpers separated; T2 is one commit = one revert | `git revert` T2 |
 | e2e flakiness (SSE echoes, timing) | serial workers; `expect` auto-retries, zero sleeps; scratch DB per run; `forceOnline` fixture kills the onLine quirk | fix forward in T3; e2e never blocks `npm run check` (P-T5) |
 | Browser CDN blocked on some hosts (this sandbox) | `npm run e2e:install` documented; sandbox uses the manual `~/.cache/ms-playwright` placement (§15.6) | run e2e on a host with CDN access |
@@ -977,13 +1004,13 @@ else warrants it.
 
 ### 15.10 Provisional decisions needing review
 
-| # | Decision | What could break it / reviewer question |
+| # | Decision | Status / what could break it |
 | --- | --- | --- |
-| P-T1 | Column reorder via `‹ ›` buttons (one mechanism, table + card mode) — NOT drag | User asked for "reorder" without a mechanism; B14 set drag as the house pattern for lists, but horizontal drag is new mechanics + awkward in card mode. Question: are drag-reordered columns expected, or are buttons fine? |
-| P-T2 | Sum rule: ≥1 non-empty cell AND every non-empty cell finite-number; blank cells skipped; sum rounded to 6 decimals | Alternative reading of "consistently contains numbers": strictly ALL cells (blanks disqualify). Current rule is the forgiving one. |
-| P-T3 | Card mode: viewport ≤ 640 px AND columns > 3; back to table at ≤ 3 columns (request's ">= 3" read as typo for "<= 3") | Breaks if the user literally meant ≥3 (contradicts "more than 3 columns → cards" — cannot both hold). 640 px vs the checklist's 480 px breakpoint is taste. |
-| P-T4 | URL detection: whole-cell trimmed text, absolute http(s) only, opens in new tab (`_blank` + noopener) | `www.example.com` or bare domains do NOT link; mid-text URLs do not link. New tab keeps the PWA open — confirm that's wanted vs same-tab. |
-| P-T5 | e2e stays OUT of `npm run check` (separate `npm run e2e`) | The factory pipeline gate runs `check` exactly — adding browsers there makes every gate heavy. Feature gates (GT3) run both. |
-| P-T6 | Row delete: NO confirmation (item precedent); column delete: confirmDialog (bulk data loss) | Consistency taste; both are one-line changes. |
-| P-T7 | Setup dialog defaults: 3 columns, titles "Column 1..3", doc title "Untitled table" | Pure defaults. |
-| P-T8 | Cell text stored verbatim (no trim); titles ARE trimmed (item precedent) | If users expect cell trim, one server-side change in T1. |
+| P-T1 | Column reorder via `‹ ›` buttons (one mechanism, table + card mode) — NOT drag | **CONFIRMED 2026-12-25** ("ok"). Drag remains a possible follow-up. |
+| P-T2 | Sum rule | **REVISED + CONFIRMED 2026-12-25**: "sum everything up, when most cells are numeric, ignore empty and text" → strict majority of non-empty cells numeric; sum adds only the numeric cells (§15.2). Supersedes the original every-cell rule. |
+| P-T3 | Card mode: viewport ≤ 640 px AND columns > 3; back to table at ≤ 3 columns | **CONFIRMED 2026-12-25** ("good catch, lets go with > 3 = card layout") — the "<= 3" reading stands. |
+| P-T4 | URL detection: whole-cell trimmed text, absolute http(s) only, opens in new tab (`_blank` + noopener) | **CONFIRMED 2026-12-25** ("ok"). |
+| P-T5 | e2e stays OUT of `npm run check` (separate `npm run e2e`) | **CONFIRMED 2026-12-25** ("ok"). |
+| P-T6 | Delete confirmations | **REVISED + CONFIRMED 2026-12-25**: row delete ALSO confirms via `confirmDialog` (was: no confirm, item precedent). Column delete keeps its confirm. |
+| P-T7 | Setup dialog defaults: 3 columns, titles "Column 1..3", doc title "Untitled table" | PROVISIONAL (no objection raised; low risk, pure defaults). |
+| P-T8 | Cell text stored verbatim (no trim); titles ARE trimmed (item precedent) | PROVISIONAL (no objection raised; low risk; one server-side change in T1 if wanted). |

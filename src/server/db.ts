@@ -6,7 +6,15 @@
  */
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import type { Doc, Item, DocKind, DocSummary } from '../shared/types.js';
+import type {
+  Doc,
+  Item,
+  DocKind,
+  DocSummary,
+  TableColumn,
+  TableRow,
+  TableData,
+} from '../shared/types.js';
 
 export interface Db {
   raw: DatabaseSync;
@@ -100,6 +108,47 @@ const toItem = (row: ItemRow): Item => ({
   updatedAt: Number(row.updated_at),
 });
 
+interface TableColumnRow {
+  id: string;
+  doc_id: string;
+  title: string;
+  position: number;
+  created_at: number;
+  updated_at: number;
+}
+
+interface TableRowRow {
+  id: string;
+  doc_id: string;
+  position: number;
+  created_at: number;
+  updated_at: number;
+}
+
+interface TableCellRow {
+  row_id: string;
+  column_id: string;
+  value: string;
+}
+
+const toTableColumn = (row: TableColumnRow): TableColumn => ({
+  id: row.id,
+  docId: row.doc_id,
+  title: row.title,
+  position: Number(row.position),
+  createdAt: Number(row.created_at),
+  updatedAt: Number(row.updated_at),
+});
+
+const toTableRow = (row: TableRowRow): TableRow => ({
+  id: row.id,
+  docId: row.doc_id,
+  position: Number(row.position),
+  cells: {}, // filled from table_cells by listTable / getRowWithCells
+  createdAt: Number(row.created_at),
+  updatedAt: Number(row.updated_at),
+});
+
 const oneRow = <T>(row: unknown): T | null => (row ? (row as T) : null);
 
 const SCHEMA_SQL = `
@@ -118,6 +167,9 @@ const SCHEMA_SQL = `
     id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL REFERENCES users(id),
     private INTEGER NOT NULL DEFAULT 0,
+    -- v1 CHECK; migrateV1ToV2 below rebuilds the table to also allow 'table'.
+    -- Kept at the v1 definition so fresh DBs go through the same migration
+    -- path as old ones (PLAN §15.3: idempotent either way).
     kind TEXT NOT NULL CHECK (kind IN ('note', 'checklist')),
     title TEXT NOT NULL DEFAULT '',
     content TEXT NOT NULL DEFAULT '',
@@ -161,12 +213,74 @@ const SCHEMA_SQL = `
   );
 `;
 
+/**
+ * v1→v2 migration (PLAN §15.3) — the first real migration in this project.
+ * The v1 `docs.kind` CHECK only allows 'note'/'checklist' and SQLite cannot
+ * ALTER a CHECK constraint, so the table is rebuilt with the v2 definition
+ * (`kind IN ('note','checklist','table')`).
+ *
+ * Follows the standard SQLite table-rebuild procedure (foreignkeys.html §4.4):
+ * foreign-key enforcement is OFF *around* the transaction (the pragma is a
+ * no-op inside one) — with FKs ON, `DROP TABLE docs` cascade-deletes every
+ * dependent `items` row (probed 2026-12-25: children wiped). DDL is
+ * transactional, so a mid-way failure (e.g. SQLITE_READONLY on the mixed-uid
+ * data/ quirk) rolls the whole thing back — the DB stays exactly at v1 and a
+ * retry after fixing ownership is safe. `docs` has no indexes of its own
+ * (idx_items_doc lives on `items`), so there is nothing to recreate.
+ */
+const DOCS_V2_REBUILD_SQL = `
+  CREATE TABLE docs_v2 (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL REFERENCES users(id),
+    private INTEGER NOT NULL DEFAULT 0,
+    kind TEXT NOT NULL CHECK (kind IN ('note', 'checklist', 'table')),
+    title TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  INSERT INTO docs_v2 (id, owner_id, private, kind, title, content, created_at, updated_at)
+    SELECT id, owner_id, private, kind, title, content, created_at, updated_at FROM docs;
+  DROP TABLE docs;
+  ALTER TABLE docs_v2 RENAME TO docs;
+`;
+
+const schemaVersion = (db: Db): number => {
+  const row = oneRow<{ value: string }>(
+    db.raw.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get(),
+  );
+  return Number(row?.value ?? 1); // absent → v1 (pre-versioning DBs)
+};
+
+const migrateV1ToV2 = (db: Db): void => {
+  if (schemaVersion(db) >= 2) return;
+  db.raw.exec('PRAGMA foreign_keys = OFF');
+  db.raw.exec('BEGIN');
+  try {
+    db.raw.exec(DOCS_V2_REBUILD_SQL);
+    db.raw.exec('COMMIT');
+  } catch (err) {
+    db.raw.exec('ROLLBACK');
+    throw err;
+  }
+  db.raw.exec('PRAGMA foreign_keys = ON');
+  const violations = db.raw.prepare('PRAGMA foreign_key_check').all();
+  if (violations.length > 0) {
+    throw new Error(`migration v1→v2: ${violations.length} foreign key violation(s)`);
+  }
+  db.raw
+    .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '2')")
+    .run();
+};
+
 export const openDb = (path = ':memory:'): Db => {
   const raw = new DatabaseSync(path);
   raw.exec('PRAGMA journal_mode = WAL');
   raw.exec('PRAGMA foreign_keys = ON');
   raw.exec(SCHEMA_SQL);
-  return { raw, close: () => raw.close() };
+  const db: Db = { raw, close: () => raw.close() };
+  migrateV1ToV2(db); // no-op on v2 DBs; fresh DBs land at v2 via the rebuild
+  return db;
 };
 
 const changedRows = (info: unknown): number =>
@@ -266,24 +380,53 @@ export const getDoc = (db: Db, id: string): Doc | null => {
 
 export const createDoc = (
   db: Db,
-  input: { kind: DocKind; title?: string; content?: string; ownerId: string; private?: boolean },
+  input: {
+    kind: DocKind;
+    title?: string;
+    content?: string;
+    ownerId: string;
+    private?: boolean;
+    /**
+     * kind === 'table' only (PLAN §15.4): initial column titles, in order.
+     * Absent → one empty-title column. Titles are stored as given — the
+     * routes trim them (item precedent). Created in the same transaction as
+     * the doc, so a table never exists without its columns.
+     */
+    columns?: string[];
+  },
 ): Doc => {
   const id = randomUUID();
   const now = Date.now();
-  db.raw
-    .prepare(
-      'INSERT INTO docs (id, owner_id, private, kind, title, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-    )
-    .run(
-      id,
-      input.ownerId,
-      input.private === true ? 1 : 0,
-      input.kind,
-      input.title ?? '',
-      input.content ?? '',
-      now,
-      now,
-    );
+  db.raw.exec('BEGIN');
+  try {
+    db.raw
+      .prepare(
+        'INSERT INTO docs (id, owner_id, private, kind, title, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      )
+      .run(
+        id,
+        input.ownerId,
+        input.private === true ? 1 : 0,
+        input.kind,
+        input.title ?? '',
+        input.content ?? '',
+        now,
+        now,
+      );
+    if (input.kind === 'table') {
+      const titles = input.columns ?? [''];
+      const insertColumn = db.raw.prepare(
+        'INSERT INTO table_columns (id, doc_id, title, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+      );
+      titles.forEach((title, position) =>
+        insertColumn.run(randomUUID(), id, title, position, now, now),
+      );
+    }
+    db.raw.exec('COMMIT');
+  } catch (err) {
+    db.raw.exec('ROLLBACK');
+    throw err;
+  }
   return getDoc(db, id)!;
 };
 
@@ -303,7 +446,7 @@ const patchClauses = <T extends object>(
 
 const applyPatch = (
   db: Db,
-  table: 'docs' | 'items',
+  table: 'docs' | 'items' | 'table_columns',
   id: string,
   clauses: Array<{ column: string; value: SqlParam }>,
 ): void => {
@@ -414,8 +557,201 @@ export const reorderItems = (db: Db, docId: string, ids: string[]): boolean => {
   return true;
 };
 
+// --- tables (v0.3, PLAN §15.4) ---
+
+const nextColumnPosition = (db: Db, docId: string): number => {
+  const row = oneRow<{ max: number }>(
+    db.raw
+      .prepare('SELECT COALESCE(MAX(position), -1) AS max FROM table_columns WHERE doc_id = ?')
+      .get(docId),
+  );
+  return Number(row?.max ?? -1) + 1;
+};
+
+const nextRowPosition = (db: Db, docId: string): number => {
+  const row = oneRow<{ max: number }>(
+    db.raw
+      .prepare('SELECT COALESCE(MAX(position), -1) AS max FROM table_rows WHERE doc_id = ?')
+      .get(docId),
+  );
+  return Number(row?.max ?? -1) + 1;
+};
+
+const getColumn = (db: Db, columnId: string): TableColumn | null => {
+  const row = oneRow<TableColumnRow>(
+    db.raw.prepare('SELECT * FROM table_columns WHERE id = ?').get(columnId),
+  );
+  return row ? toTableColumn(row) : null;
+};
+
+const getRow = (db: Db, rowId: string): TableRow | null => {
+  const row = oneRow<TableRowRow>(db.raw.prepare('SELECT * FROM table_rows WHERE id = ?').get(rowId));
+  return row ? toTableRow(row) : null;
+};
+
+/** Row + its cells in one shape (missing keys stay absent = empty). */
+const getRowWithCells = (db: Db, rowId: string): TableRow | null => {
+  const row = getRow(db, rowId);
+  if (!row) return null;
+  const cellRows = (
+    db.raw
+      .prepare('SELECT column_id, value FROM table_cells WHERE row_id = ?')
+      .all(rowId) as unknown as Array<{ column_id: string; value: string }>
+  );
+  row.cells = Object.fromEntries(cellRows.map((cell) => [cell.column_id, cell.value]));
+  return row;
+};
+
+/**
+ * Whole-table fetch for GET /api/docs/:id/table: columns by position, rows
+ * by position, cells as Record<colId, text> (missing key = empty).
+ */
+export const listTable = (db: Db, docId: string): TableData => {
+  const columns = (
+    db.raw
+      .prepare('SELECT * FROM table_columns WHERE doc_id = ? ORDER BY position ASC, created_at ASC')
+      .all(docId) as unknown as TableColumnRow[]
+  ).map(toTableColumn);
+  const rows = (
+    db.raw
+      .prepare('SELECT * FROM table_rows WHERE doc_id = ? ORDER BY position ASC, created_at ASC')
+      .all(docId) as unknown as TableRowRow[]
+  ).map(toTableRow);
+
+  const cellsByRow = new Map<string, Record<string, string>>();
+  if (rows.length > 0) {
+    const placeholders = rows.map(() => '?').join(', ');
+    const cellRows = (
+      db.raw
+        .prepare(
+          `SELECT row_id, column_id, value FROM table_cells WHERE row_id IN (${placeholders})`,
+        )
+        .all(...rows.map((row) => row.id)) as unknown as TableCellRow[]
+    );
+    for (const cell of cellRows) {
+      const cells = cellsByRow.get(cell.row_id) ?? {};
+      cells[cell.column_id] = cell.value;
+      cellsByRow.set(cell.row_id, cells);
+    }
+  }
+  return { columns, rows: rows.map((row) => ({ ...row, cells: cellsByRow.get(row.id) ?? {} })) };
+};
+
+/** Returns null if the parent doc does not exist. */
+export const createColumn = (db: Db, docId: string, title: string): TableColumn | null => {
+  if (!getDoc(db, docId)) return null;
+  const id = randomUUID();
+  const now = Date.now();
+  db.raw
+    .prepare(
+      'INSERT INTO table_columns (id, doc_id, title, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+    )
+    .run(id, docId, title, nextColumnPosition(db, docId), now, now);
+  return getColumn(db, id);
+};
+
+export const updateColumn = (db: Db, columnId: string, title: string): TableColumn | null => {
+  applyPatch(db, 'table_columns', columnId, [{ column: 'title', value: title }]);
+  return getColumn(db, columnId);
+};
+
+/** Cells of the column cascade away via the FK (ON DELETE CASCADE). */
+export const deleteColumn = (db: Db, columnId: string): boolean =>
+  changedRows(db.raw.prepare('DELETE FROM table_columns WHERE id = ?').run(columnId)) > 0;
+
+/**
+ * Mirror of reorderItems (B13): `ids` must be an exact permutation of the
+ * doc's current column ids, or nothing is written.
+ */
+export const reorderColumns = (db: Db, docId: string, ids: string[]): boolean => {
+  const currentIds = (
+    db.raw
+      .prepare('SELECT id FROM table_columns WHERE doc_id = ?')
+      .all(docId) as unknown as Array<{ id: string }>
+  ).map((row) => row.id);
+  if (ids.length !== currentIds.length) return false;
+  const current = new Set(currentIds);
+  const seen = new Set<string>();
+  for (const id of ids) {
+    if (!current.has(id) || seen.has(id)) return false; // foreign id or duplicate
+    seen.add(id);
+  }
+  const now = Date.now();
+  const step = db.raw.prepare(
+    'UPDATE table_columns SET position = ?, updated_at = ? WHERE id = ? AND doc_id = ?',
+  );
+  db.raw.exec('BEGIN');
+  try {
+    ids.forEach((id, position) => step.run(position, now, id, docId));
+    db.raw.exec('COMMIT');
+  } catch (err) {
+    db.raw.exec('ROLLBACK');
+    throw err;
+  }
+  return true;
+};
+
+/** Returns null if the parent doc does not exist. */
+export const createRow = (db: Db, docId: string): TableRow | null => {
+  if (!getDoc(db, docId)) return null;
+  const id = randomUUID();
+  const now = Date.now();
+  db.raw
+    .prepare(
+      'INSERT INTO table_rows (id, doc_id, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
+    )
+    .run(id, docId, nextRowPosition(db, docId), now, now);
+  return getRow(db, id);
+};
+
+/**
+ * Partial cell upsert: only the given keys are written (values verbatim —
+ * '' clears a cell); keys of other columns/rows are untouched. The route
+ * validates that every key is a column of this row's table first.
+ */
+export const updateRowCells = (
+  db: Db,
+  rowId: string,
+  cells: Record<string, string>,
+): TableRow | null => {
+  if (!getRow(db, rowId)) return null;
+  const now = Date.now();
+  const upsert = db.raw.prepare(`
+    INSERT INTO table_cells (row_id, column_id, value) VALUES (?, ?, ?)
+    ON CONFLICT (row_id, column_id) DO UPDATE SET value = excluded.value
+  `);
+  db.raw.exec('BEGIN');
+  try {
+    for (const [columnId, value] of Object.entries(cells)) {
+      upsert.run(rowId, columnId, value);
+    }
+    db.raw.prepare('UPDATE table_rows SET updated_at = ? WHERE id = ?').run(now, rowId);
+    db.raw.exec('COMMIT');
+  } catch (err) {
+    db.raw.exec('ROLLBACK');
+    throw err;
+  }
+  return getRowWithCells(db, rowId);
+};
+
+/** Cells of the row cascade away via the FK (ON DELETE CASCADE). */
+export const deleteRow = (db: Db, rowId: string): boolean =>
+  changedRows(db.raw.prepare('DELETE FROM table_rows WHERE id = ?').run(rowId)) > 0;
+
 /** Parent doc id of an item — item routes enforce visibility via this. */
 export const getDocIdForItem = (db: Db, itemId: string): string | null =>
   oneRow<{ doc_id: string }>(
     db.raw.prepare('SELECT doc_id FROM items WHERE id = ?').get(itemId),
+  )?.doc_id ?? null;
+
+/** Parent doc id of a table column — column routes enforce visibility via this. */
+export const getDocIdForColumn = (db: Db, columnId: string): string | null =>
+  oneRow<{ doc_id: string }>(
+    db.raw.prepare('SELECT doc_id FROM table_columns WHERE id = ?').get(columnId),
+  )?.doc_id ?? null;
+
+/** Parent doc id of a table row — row routes enforce visibility via this. */
+export const getDocIdForRow = (db: Db, rowId: string): string | null =>
+  oneRow<{ doc_id: string }>(
+    db.raw.prepare('SELECT doc_id FROM table_rows WHERE id = ?').get(rowId),
   )?.doc_id ?? null;

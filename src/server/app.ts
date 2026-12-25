@@ -38,6 +38,10 @@ import type {
   CreateItemBody,
   UpdateItemBody,
   ReorderItemsBody,
+  CreateColumnBody,
+  UpdateColumnBody,
+  ReorderColumnsBody,
+  UpdateRowCellsBody,
   LoginBody,
 } from '../shared/types.js';
 
@@ -79,6 +83,9 @@ const MAX_JSON_BODY_BYTES = 64 * 1024;
 /** B13 (PLAN §14.5): cap on ids in a single reorder call. */
 const MAX_REORDER_IDS = 500;
 
+/** v0.3 (PLAN §15.4): cap on columns per table doc. */
+const MAX_TABLE_COLUMNS = 50;
+
 /**
  * PLAN §5.5: JSON bodies must arrive as `application/json` — a cross-origin
  * page cannot send that as a simple request (it would need a CORS preflight,
@@ -97,8 +104,8 @@ const readJsonBody = async <T>(c: Context): Promise<T | null> => {
 
 const notFound = (c: Context): Response => c.json({ error: 'not found' }, 404);
 
-const isChecklistKind = (value: unknown): boolean =>
-  value === 'note' || value === 'checklist';
+const isDocKind = (value: unknown): boolean =>
+  value === 'note' || value === 'checklist' || value === 'table';
 
 const trimmedText = (value: unknown): string =>
   typeof value === 'string' ? value.trim() : '';
@@ -134,6 +141,45 @@ export function buildApp(deps: AppDeps): Hono<AppEnv> {
     return docId !== null && canAccessDoc(store.getDoc(db, docId), c.get('user').id)
       ? docId
       : null;
+  };
+
+  /** Resolve a table column's parent doc id (null when missing or hidden). */
+  const accessibleDocIdOfColumn = (
+    c: Context<AppEnv>,
+    columnId: string,
+  ): string | null => {
+    const docId = store.getDocIdForColumn(db, columnId);
+    return docId !== null && canAccessDoc(store.getDoc(db, docId), c.get('user').id)
+      ? docId
+      : null;
+  };
+
+  /** Resolve a table row's parent doc id (null when missing or hidden). */
+  const accessibleDocIdOfRow = (
+    c: Context<AppEnv>,
+    rowId: string,
+  ): string | null => {
+    const docId = store.getDocIdForRow(db, rowId);
+    return docId !== null && canAccessDoc(store.getDoc(db, docId), c.get('user').id)
+      ? docId
+      : null;
+  };
+
+  /**
+   * Shared gate for table routes (PLAN §15.4): inaccessible/missing doc →
+   * 404 (never 403, §5.3); accessible but wrong kind → 400 (a wrong-kind doc
+   * is not an access question — it exists).
+   */
+  const tableDocGate = (
+    c: Context<AppEnv>,
+    docId: string,
+  ): { ok: true; docId: string } | { ok: false; response: Response } => {
+    const doc = store.getDoc(db, docId);
+    if (!canAccessDoc(doc, c.get('user').id)) return { ok: false, response: notFound(c) };
+    if (doc.kind !== 'table') {
+      return { ok: false, response: c.json({ error: 'doc is not a table' }, 400) };
+    }
+    return { ok: true, docId };
   };
 
   app.use('*', async (c, next) => {
@@ -262,8 +308,25 @@ export function buildApp(deps: AppDeps): Hono<AppEnv> {
 
   app.post('/api/docs', async (c) => {
     const body = await readJsonBody<CreateDocBody>(c);
-    if (!body || !isChecklistKind(body.kind)) {
-      return c.json({ error: 'kind must be "note" or "checklist"' }, 400);
+    if (!body || !isDocKind(body.kind)) {
+      return c.json({ error: 'kind must be "note", "checklist" or "table"' }, 400);
+    }
+    // v0.3 §15.4: columns ride along with table creation only, and must be
+    // 1..50 strings (trimmed below; empty titles allowed). Absent → the
+    // store creates one empty-title column.
+    if (body.columns !== undefined) {
+      if (
+        body.kind !== 'table' ||
+        !Array.isArray(body.columns) ||
+        body.columns.length < 1 ||
+        body.columns.length > MAX_TABLE_COLUMNS ||
+        !body.columns.every((title) => typeof title === 'string')
+      ) {
+        return c.json(
+          { error: 'columns must be an array of 1..50 strings (table docs only)' },
+          400,
+        );
+      }
     }
     const doc = store.createDoc(db, {
       kind: body.kind,
@@ -271,6 +334,7 @@ export function buildApp(deps: AppDeps): Hono<AppEnv> {
       content: typeof body.content === 'string' ? body.content : '',
       ownerId: c.get('user').id,
       private: body.private === true,
+      columns: body.columns?.map((title) => title.trim()),
     });
     hub.publish({ type: 'doc.upsert', docId: doc.id });
     return c.json(doc, 201);
@@ -391,6 +455,130 @@ export function buildApp(deps: AppDeps): Hono<AppEnv> {
     if (!docId) return notFound(c);
     if (!store.deleteItem(db, itemId)) return notFound(c);
     hub.publish({ type: 'item.delete', docId, itemId });
+    return c.body(null, 204);
+  });
+
+  // --- tables (v0.3, PLAN §15.4) ---
+  // Visibility: 404 never 403 via the parent doc, same as items (§5.3).
+  // Every mutation publishes `doc.upsert` — no new event types; clients
+  // refetch the view (the existing §7 pattern).
+
+  app.get('/api/docs/:id/table', (c) => {
+    const gate = tableDocGate(c, c.req.param('id'));
+    return gate.ok ? c.json(store.listTable(db, gate.docId)) : gate.response;
+  });
+
+  app.post('/api/docs/:id/table/columns', async (c) => {
+    const gate = tableDocGate(c, c.req.param('id'));
+    if (!gate.ok) return gate.response;
+    if (store.listTable(db, gate.docId).columns.length >= MAX_TABLE_COLUMNS) {
+      return c.json({ error: `a table holds at most ${MAX_TABLE_COLUMNS} columns` }, 400);
+    }
+    // title optional: a missing/wrong body creates an empty-title column
+    // (cross-site POSTs are already blocked by SameSite=Lax, §5.5).
+    const body = await readJsonBody<CreateColumnBody>(c);
+    const column = store.createColumn(db, gate.docId, trimmedText(body?.title));
+    if (!column) return notFound(c);
+    hub.publish({ type: 'doc.upsert', docId: gate.docId });
+    return c.json(column, 201);
+  });
+
+  app.patch('/api/table-columns/:id', async (c) => {
+    const columnId = c.req.param('id');
+    const docId = accessibleDocIdOfColumn(c, columnId);
+    if (!docId) return notFound(c);
+    const gate = tableDocGate(c, docId);
+    if (!gate.ok) return gate.response;
+    const body = await readJsonBody<UpdateColumnBody>(c);
+    if (!body || typeof body.title !== 'string') {
+      return c.json({ error: 'title is required (may be empty)' }, 400);
+    }
+    const column = store.updateColumn(db, columnId, body.title.trim());
+    if (!column) return notFound(c);
+    hub.publish({ type: 'doc.upsert', docId });
+    return c.json(column);
+  });
+
+  app.delete('/api/table-columns/:id', (c) => {
+    const columnId = c.req.param('id');
+    const docId = accessibleDocIdOfColumn(c, columnId);
+    if (!docId) return notFound(c);
+    const gate = tableDocGate(c, docId);
+    if (!gate.ok) return gate.response;
+    if (store.listTable(db, docId).columns.length <= 1) {
+      return c.json({ error: 'cannot delete the last column' }, 400);
+    }
+    if (!store.deleteColumn(db, columnId)) return notFound(c);
+    hub.publish({ type: 'doc.upsert', docId });
+    return c.body(null, 204);
+  });
+
+  // Mirror of the B13 items reorder: one atomic PATCH carrying the full
+  // ordered id list; not an exact permutation → 400, nothing written.
+  app.patch('/api/docs/:id/table/columns/reorder', async (c) => {
+    const gate = tableDocGate(c, c.req.param('id'));
+    if (!gate.ok) return gate.response;
+    const body = await readJsonBody<ReorderColumnsBody>(c);
+    const ids = body?.ids;
+    if (
+      !Array.isArray(ids) ||
+      ids.length === 0 ||
+      ids.length > MAX_REORDER_IDS ||
+      !ids.every((id) => typeof id === 'string')
+    ) {
+      return c.json({ error: 'ids must be a non-empty array of strings (max 500)' }, 400);
+    }
+    if (!store.reorderColumns(db, gate.docId, ids)) {
+      return c.json({ error: 'ids must be an exact permutation of the table columns' }, 400);
+    }
+    hub.publish({ type: 'doc.upsert', docId: gate.docId });
+    return c.body(null, 204);
+  });
+
+  app.post('/api/docs/:id/table/rows', (c) => {
+    const gate = tableDocGate(c, c.req.param('id'));
+    if (!gate.ok) return gate.response;
+    const row = store.createRow(db, gate.docId);
+    if (!row) return notFound(c);
+    hub.publish({ type: 'doc.upsert', docId: gate.docId });
+    return c.json(row, 201);
+  });
+
+  app.patch('/api/table-rows/:id', async (c) => {
+    const rowId = c.req.param('id');
+    const docId = accessibleDocIdOfRow(c, rowId);
+    if (!docId) return notFound(c);
+    const gate = tableDocGate(c, docId);
+    if (!gate.ok) return gate.response;
+    const body = await readJsonBody<UpdateRowCellsBody>(c);
+    const cells = body?.cells;
+    if (!cells || typeof cells !== 'object' || Array.isArray(cells)) {
+      return c.json({ error: 'cells must be an object mapping column ids to text' }, 400);
+    }
+    const columnIds = new Set(store.listTable(db, docId).columns.map((column) => column.id));
+    for (const [columnId, value] of Object.entries(cells)) {
+      if (!columnIds.has(columnId)) {
+        return c.json({ error: 'cells may only reference columns of this table' }, 400);
+      }
+      if (typeof value !== 'string') {
+        return c.json({ error: 'cell values must be strings' }, 400);
+      }
+    }
+    // Values are stored verbatim (P-T8: no trim on cells; '' clears).
+    const row = store.updateRowCells(db, rowId, cells);
+    if (!row) return notFound(c);
+    hub.publish({ type: 'doc.upsert', docId });
+    return c.json(row);
+  });
+
+  app.delete('/api/table-rows/:id', (c) => {
+    const rowId = c.req.param('id');
+    const docId = accessibleDocIdOfRow(c, rowId);
+    if (!docId) return notFound(c);
+    const gate = tableDocGate(c, docId);
+    if (!gate.ok) return gate.response;
+    if (!store.deleteRow(db, rowId)) return notFound(c);
+    hub.publish({ type: 'doc.upsert', docId });
     return c.body(null, 204);
   });
 

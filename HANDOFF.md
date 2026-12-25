@@ -66,7 +66,8 @@ answered: migration = docs.kind CHECK rebuild (SQLite can't ALTER a CHECK;
 transactional → atomic/retry-safe); routes = 1 existing extension + 8 new,
 1:1 with requested ops. Permissions (twice-hit SQLITE_READONLY quirk)
 hardened in §15.3: dry-run on a byte-copy of the live DB is a T1 acceptance
-criterion; one-uid-per-start-cycle rule. **Awaiting user go for T1.**
+criterion; one-uid-per-start-cycle rule. T1 got the user go 2026-12-25 and
+is **implemented** (section below); the GT1 reviewer gate is pending.
 T0 scaffold (this commit): `src/shared/types.ts` table types (complete
 contract), additive `table_columns/rows/cells` schema + `DocSummary.rowCount`
 in `db.ts`, and the verified Playwright harness (`playwright.config.ts`,
@@ -76,6 +77,69 @@ in `db.ts`, and the verified Playwright harness (`playwright.config.ts`,
 Verified 2026-12-25: `npm run check` 38/38, `npm run e2e` 1/1. Sandbox note:
 browser CDNs are proxy-blocked here; Chromium placed manually into
 `~/.cache/ms-playwright/` (§15.6) — elsewhere `npm run e2e:install` works.
+
+## T1 — table server model + API + migration (v0.3, PLAN §15.7)
+
+**Status: implemented 2026-12-25; gate GT1 pending (reviewer).**
+
+Per PLAN §15.4 (1 existing route extension + 8 new) and §15.3 (migration):
+
+- `src/server/db.ts` —
+  - **v1→v2 migration** in `openDb`: the `docs.kind` CHECK is rebuilt to
+    allow `'table'` (SQLite can't ALTER a CHECK), following the standard
+    SQLite table-rebuild procedure — `PRAGMA foreign_keys=OFF` *around* the
+    transaction (probed 2026-12-25: with FKs ON, `DROP TABLE docs`
+    cascade-deletes every dependent `items` row), then re-enable +
+    `PRAGMA foreign_key_check` (throws on violations). DDL is transactional:
+    a mid-way SQLITE_READONLY (the mixed-uid quirk) rolls the whole thing
+    back — the DB stays exactly at v1, retry-safe. `meta.schema_version`
+    stamped 2; fresh DBs land at v2 through the same path (SCHEMA_SQL keeps
+    the v1 docs definition — idempotent either way, §15.3).
+  - Table function set: `listTable`, `createColumn`, `updateColumn`,
+    `deleteColumn`, `reorderColumns` (mirror of B13 `reorderItems`: exact
+    permutation or nothing written), `createRow`, `updateRowCells` (partial
+    upsert via `ON CONFLICT`, values verbatim), `deleteRow`,
+    `getDocIdForColumn`/`getDocIdForRow`; `createDoc` extended with
+    `columns` — created in the same transaction as the doc; absent → one
+    empty-title column.
+- `src/server/app.ts` — kind validation accepts `'table'`;
+  `POST /api/docs` validates `columns` (1..50 strings, table kinds only —
+  present on another kind → 400; trimmed). 8 new routes per §15.4:
+  `GET /api/docs/:id/table`, `POST /api/docs/:id/table/columns` (50-cap),
+  `PATCH /api/table-columns/:id` (title required, trimmed, `''` allowed),
+  `DELETE /api/table-columns/:id` (last-column → 400),
+  `PATCH /api/docs/:id/table/columns/reorder` (B13 mirror: permutation or
+  400, ≤500 ids), `POST /api/docs/:id/table/rows`,
+  `PATCH /api/table-rows/:id` (cell keys must be columns of the row's
+  table; non-string values → 400; `''` clears), `DELETE /api/table-rows/:id`.
+  Visibility 404-never-403 via the parent doc (§5.3); wrong kind → 400
+  'doc is not a table'; every table mutation publishes `doc.upsert` — no
+  new event types, `sse.ts` untouched.
+- `test/table.test.ts` — 20 new tests (58 total). Every route's happy +
+  primary error paths (validation 400s, visibility 404s incl. private docs
+  to non-owners, reorder permutations, 50-column cap, last-column guard,
+  rowCount, cascade on doc/row/column delete, the §5.5 content-type rule on
+  the JSON-body table routes) + the migration test: a raw-SQL v1 fixture db
+  (note + checklist + 2 items; its CHECK demonstrably rejects 'table')
+  survives `openDb` with docs/items intact, `foreign_key_check` clean,
+  `kind='table'` accepted — and reopening the migrated file is a no-op
+  (idempotent).
+
+**Dry-run (§15.3 acceptance, done 2026-12-25):** the live `data/notesy.db`
+was byte-copied to a scratch dir (the live file was never opened —
+one-uid rule) and `openDb` ran against the copy. Pre-image: genuinely v1
+(CHECK without 'table', no schema_version row; 2 docs / 4 items / 1 user).
+Post-migration: schema_version=2, docs/items/users identical to the
+pre-image, 0 FK violations, a `kind='table'` doc with 2 columns created and
+removed cleanly. Scratch removed; live DB untouched (md5
+`5033d59b5bb47d21af17b2a924856d7e`, no `-wal`/`-shm` created).
+
+**Deployment note:** back up `data/notesy.db` before the first v0.3 server
+start — the docs rebuild is the riskiest operation of the release
+(§15.3/§15.9; mitigated by the transaction + the tests above). The live DB
+migrates automatically (v1→v2) on that first start.
+
+Verify: `npm run check` exit 0 — 58/58 tests (38 existing + 20 new).
 
 ## B7 — perf diagnosis (v0.2, PLAN §14.1)
 

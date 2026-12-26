@@ -2,7 +2,7 @@
 
 Usage: paste the block below into a **fresh coder session** in the notesy
 repo. This is batch A1 of the v0.4 plan (PLAN.md §16) — the first batch after
-the user's plan approval. Prompts for A2–A4 are written as their gates pass
+the user's plan approval. Prompts for A2–A5 are written as their gates pass
 (§14.6 convention). Do not start A2 in this session.
 
 ---

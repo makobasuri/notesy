@@ -1023,7 +1023,7 @@ else warrants it.
 
 ---
 
-## 16. v0.4 — Explicit per-document access + burger menu (2026-12-26)
+## 16. v0.4 — Explicit per-document access, burger menu & pinned documents (2026-12-26)
 
 User request, verbatim (2026-12-26):
 
@@ -1042,12 +1042,26 @@ User request, verbatim (2026-12-26):
 >
 > lets make a plan for the coder, that it can go through in chunks.
 
+**Follow-up request (2026-12-26), verbatim:**
+
+> these are great. i would also like to be able to pin a or multiple documents
+> through the menue. the pinned docs would then be first in the list.
+
+Gate answers the same day: P-A1 "shared with everyone" · P-A2 "yes" · P-A3
+"Sharing is ok" · P-A4 "yes" · P-A5–A9 "these are great" (all CONFIRMED —
+§16.11). Pin semantics question (per-user vs global): **per-user confirmed**
+(P-A10). Full pin design: §16.12 — batch A4; the e2e/docs wrap-up batch is
+renumbered A5.
+
 ### 16.1 Goal & non-goals
 
 **Goal:** replace the `private` boolean with an explicit per-user **RW access
 list**. New docs are private on creation (owner only). The owner grants access
 to named users in a checklist modal (Save/Cancel) opened from a **burger
-menu**; the same burger menu holds **Log out** (moved off the topbar).
+menu**; the same burger menu holds **Log out** (moved off the topbar). Plus
+**pinned documents** (added 2026-12-26): pin/unpin any accessible doc from
+the burger menu; pinned docs float to the top of the list — per-user
+(§16.12, P-A10 confirmed).
 
 **Non-goals (explicitly out of scope):**
 
@@ -1056,6 +1070,7 @@ menu**; the same burger menu holds **Log out** (moved off the topbar).
 - Guest/anonymous links, access expiry, audit log of access changes.
 - Per-item/per-column permissions (docs are the ACL unit — unchanged).
 - UI account management (accounts stay CLI-only, §5.1).
+- Global/household-shared pins — pinning is per-user (P-A10, confirmed).
 - Changing the §7 sync/conflict model (events still carry ids; clients
   refetch; LWW per §7.1).
 
@@ -1113,6 +1128,9 @@ gate, 64 KB cap, `application/json` required (§5.5). Changed/new rows:
 by username for determinism); `DocSummary` carries `accessCount` (0 = private
 → 🔒 badge). No new SSE event types — `doc.upsert` covers access changes
 (§7 pattern: clients refetch; the filter drops revoked users' streams).
+
+Pinning endpoints (`GET /api/pins`, `POST`/`DELETE /api/docs/:id/pin`) and
+the `DocSummary.pinned` field: §16.12 (batch A4).
 
 ### 16.4 Data model + migration v2→v3
 
@@ -1365,7 +1383,7 @@ Other client changes:
 - **`test/sse.test.ts` (A2):** "private doc events reach the owner only" →
   doc created ungranted: bob receives nothing; after granting bob, bob
   receives events (this also pins the grant-flow filtering).
-- **E2E (A4):** `scripts/e2e-server.mjs` seeds a second user
+- **E2E (A5):** `scripts/e2e-server.mjs` seeds a second user
   (`e2e2` / `e2e2-password`, same pattern as `e2e`); `e2e/fixtures.ts` gains
   a `page2` fixture (own browser context, same forced-online init script —
   extract the script into a shared const so the fixture and `page` can't
@@ -1378,7 +1396,8 @@ Other client changes:
   e2e2's burger menu in a shared doc has NO Sharing item (owner-only, P-A4);
   (5) Log out lives in the burger → login screen returns. Selectors per the
   §16.6 DOM contract. Existing smoke/table specs verified not to touch the
-  topbar/logout — no changes expected there.
+  topbar/logout — no changes expected there. Pinning e2e
+  (`e2e/pin.spec.ts`, cases in §16.12) lands in the same batch.
 - Gate stays `npm run check` (browser-free, P-T5); e2e stays `npm run e2e`.
 
 ### 16.8 Batches (ordered; no design decisions left open)
@@ -1395,14 +1414,16 @@ committed with this plan.
 | A1 | Burger menu + logout move (client only) | `src/client/main.ts` (renderUserArea restructure; menu built on click; logout flow moved verbatim; menu holds Log out only), `public/styles.css` (burger + menu styles, tokens only), `public/sw.js` (CACHE v6) | topbar shows `[icon username] [burger]` (no standalone logout); menu opens/closes per §16.6 (Escape, outside click, item click; focus in/out; aria-expanded); logout works end-to-end (state cleared, SW caches cleared, login screen); 360 px viewport clean; `npm run check` + `npm run e2e` (smoke+table) green | `npm run check`; `npm run e2e`; manual: open/close/logout on phone-width viewport |
 | A2 | Access model: server + migration + tests + client ripple | `src/shared/types.ts` (§16.5), `src/server/db.ts` (§16.4: doc_access, migrateV2ToV3, getDoc accessUserIds, listDocs ACL+accessCount, createDoc/updateDoc private removal, setDocAccess), `src/server/auth.ts` (canAccessDoc ACL), `src/server/app.ts` (GET /api/users, PUT /api/docs/:id/access per §16.3; create/patch private removal), `src/client/main.ts` (privateToggle removal; docCard badge via accessCount), `src/client/api.ts` — none needed, `test/migration.test.ts` (new), `test/auth.test.ts`, `test/api.test.ts`, `test/table.test.ts`, `test/sse.test.ts` (all per §16.7), `public/sw.js` (CACHE v7), HANDOFF (dry-run record) | every §16.3 row behaves exactly as specified; migration tested (fixture + idempotency + fresh-DB) AND dry-run on a byte-copy of the live `data/notesy.db` recorded in HANDOFF (§15.3 protocol: /tmp/opencode scratch, one-uid rule); all existing tests updated per the §16.7 rule and green; manual curl flow: create (private) → grant bob → bob reads/writes → revoke → bob 404 | `npm run check` (old ~38 + new tests); `npm run e2e` green; dry-run output recorded in HANDOFF |
 | A3 | Sharing dialog (client) | `src/client/main.ts` (currentDoc state; Sharing menu item owner-only; accessDialog per §16.6), `src/client/api.ts` (listUsers, setDocAccess), `src/client/outbox.ts` + `queueIfOffline` (PUT widening), `public/styles.css` (dialog + checklist styles), `public/sw.js` (CACHE v8) | full flow: owner doc view → burger → Sharing → checklist pre-checked from accessUserIds → Save → toast + echo suppressed; unchanged set closes silently; server error keeps dialog open with the message; users-fetch failure → no dialog + toast; offline queues ("Access queued"); non-owners and the list view show no Sharing item; Escape/backdrop cancel writes nothing; 390 px viewport usable | `npm run check`; `npm run e2e` green; manual: two-browser sharing round-trip |
-| A4 | E2E + docs wrap-up | `scripts/e2e-server.mjs` (second user), `e2e/fixtures.ts` (page2 + shared online-script const), `e2e/helpers.ts` (parameterized login), `e2e/access.spec.ts` (new, §16.7 list), `README.md` (privacy section rewrite: private-on-creation, granting, burger menu; backup-before-upgrade note), `HANDOFF.md` (status), `PLAN.md` (mark §16.11 decisions per gate outcomes) | all §16.7 e2e cases green; full suite green; README walkthrough of the sharing flow works; `npm run check` green | `npm run e2e`; `npm run check`; user device acceptance (GA4) |
+| A4 | Pinned documents (full stack, small) | `src/shared/types.ts` (`DocSummary.pinned`), `src/server/db.ts` (§16.12: `user_pins` in SCHEMA_SQL, `pinDoc`/`unpinDoc`/`listPinnedDocIds`, `listDocs` pinned join + order — **no migration**), `src/server/app.ts` (GET `/api/pins`, POST/DELETE `/api/docs/:id/pin`), `src/client/main.ts` (`currentDocPinned`; Pin/Unpin menu item; docCard 📌), `src/client/api.ts` (wrappers), `test/pin.test.ts` (new, §16.12), `public/sw.js` (CACHE v9), HANDOFF | §16.12 exactly: per-user pins float first (`updated_at DESC` within groups), idempotent toggles, 404 on inaccessible, cascades, no cross-user effect; all §16.12 tests green | `npm run check`; `npm run e2e` green; manual: pin two docs, verify order + a second account sees no change |
+| A5 | E2E + docs wrap-up | `scripts/e2e-server.mjs` (second user), `e2e/fixtures.ts` (page2 + shared online-script const), `e2e/helpers.ts` (parameterized login), `e2e/access.spec.ts` (new, §16.7 list), `e2e/pin.spec.ts` (new, §16.12), `README.md` (privacy section rewrite: private-on-creation, granting, burger menu + pinned-documents section; backup-before-upgrade note), `HANDOFF.md` (status), `PLAN.md` (mark §16.11 decisions per gate outcomes) | all §16.7 + §16.12 e2e cases green; full suite green; README walkthrough of the sharing + pinning flows works; `npm run check` green | `npm run e2e`; `npm run check`; user device acceptance (GA5) |
 
 Batch order rationale: A1 is client-only (zero type ripple, instant win,
 verifiable on its own); A2 is the security-critical server batch — it carries
 the migration and ALL test updates, plus the minimal client ripple the type
 change forces (privateToggle removal, badge); A3 builds the dialog on A1's
-menu machinery; A4 proves the whole flow e2e and updates docs. Every commit
-compiles and passes `npm run check`.
+menu machinery; A4 (pinning) is a small self-contained full-stack batch
+riding the same menu; A5 proves the whole flow (access + pin) e2e and
+updates docs. Every commit compiles and passes `npm run check`.
 
 ### 16.9 Milestone gates
 
@@ -1412,7 +1433,8 @@ compiles and passes `npm run check`.
 | GA1 | after A1 | reviewer (free) | burger/menu behavior + a11y, logout flow intact, e2e green |
 | GA2 | after A2 | reviewer (free) | **security-critical**: ACL enforcement on every route, 404-never-403, owner-only management, migration correctness + dry-run evidence, full test suite |
 | GA3 | after A3 | **user** (manual) | phone: burger menu feel, Sharing dialog flow, save/revoke round-trip with a second account |
-| GA4 | after A4 | reviewer (free) + **user** | full e2e suite green, README walkthrough, device acceptance; optional `v0.4` git tag (user's call, as with v0.1.0) |
+| GA4 | after A4 | reviewer (free) | pin contract + per-user isolation + cascades; full suite green |
+| GA5 | after A5 | reviewer (free) + **user** | full e2e suite (access + pin) green, README walkthrough, device acceptance; optional `v0.4` git tag (user's call, as with v0.1.0) |
 
 Frontier review (user's call, cloud quota): only if GA2 surfaces an ACL or
 migration invariant local judgment can't settle. Nothing else warrants it.
@@ -1435,12 +1457,123 @@ DB rollback additionally requires the pre-upgrade backup (above).
 
 | # | Decision | Status / what could break it |
 | --- | --- | --- |
-| P-A1 | Migration keeps existing shared docs shared (grant to all non-owner users); private docs stay private | PROVISIONAL — the user-review question: confirm the household wants existing "everyone" docs to stay "everyone" (alternative: make them all private and re-grant manually). One-line change in the migration backfill either way. |
-| P-A2 | Grantees may delete the doc (RW includes delete; consistent with the 2026-12-20 shared-doc rule) | PROVISIONAL — alternative: delete owner-only (server: 403/404 for grantees; small test change). |
-| P-A3 | "Sharing" as the menu item + dialog title (user offered "Set Access") | PROVISIONAL — naming taste; two strings if renamed. |
-| P-A4 | Only the owner manages access; grantees never see the Sharing item (server 403 as backstop) | PROVISIONAL — alternative: grantees may re-share (rejected: household simplicity, and it would need a second-level ACL discussion). |
-| P-A5 | Access changes do not bump `docs.updated_at` (no list-jump) | PROVISIONAL (low risk) — one line to flip if the user wants access edits to resurface docs. |
-| P-A6 | `PUT /api/docs/:id/access` + outbox method-union widening (vs reusing PATCH) | PROVISIONAL (low risk) — full-replace semantics; the widening is two type positions, flush is generic. |
-| P-A7 | Dialog refuses to open when the user list fails (anti mass-revoke); unchanged-set save is a silent no-op | PROVISIONAL (low risk, protective). |
-| P-A8 | 🔒 badge iff `accessCount === 0`; no "shared with N" hint on cards | PROVISIONAL (low risk, visual taste). |
-| P-A9 | Burger icon = inline-SVG three lines (☰-style), not the text glyph | PROVISIONAL (low risk, rendering consistency). |
+| P-A1 | Migration keeps existing shared docs shared (grant to all non-owner users); private docs stay private | **CONFIRMED 2026-12-26** — "shared with everyone": existing shared docs keep a grant for every non-owner user. |
+| P-A2 | Grantees may delete the doc (RW includes delete; consistent with the 2026-12-20 shared-doc rule) | **CONFIRMED 2026-12-26** — "yes". |
+| P-A3 | "Sharing" as the menu item + dialog title (user offered "Set Access") | **CONFIRMED 2026-12-26** — "Sharing is ok". |
+| P-A4 | Only the owner manages access; grantees never see the Sharing item (server 403 as backstop) | **CONFIRMED 2026-12-26** — "yes". |
+| P-A5 | Access changes do not bump `docs.updated_at` (no list-jump) | **CONFIRMED 2026-12-26** ("these are great"). |
+| P-A6 | `PUT /api/docs/:id/access` + outbox method-union widening (vs reusing PATCH) | **CONFIRMED 2026-12-26** ("these are great"). |
+| P-A7 | Dialog refuses to open when the user list fails (anti mass-revoke); unchanged-set save is a silent no-op | **CONFIRMED 2026-12-26** ("these are great"). |
+| P-A8 | 🔒 badge iff `accessCount === 0`; no "shared with N" hint on cards | **CONFIRMED 2026-12-26** ("these are great"). |
+| P-A9 | Burger icon = inline-SVG three lines (☰-style), not the text glyph | **CONFIRMED 2026-12-26** ("these are great"). |
+| P-A10 | Pinning is per-user: `user_pins(user_id, doc_id)`; your pins reorder only YOUR list — no SSE events, no cross-user effect | **CONFIRMED 2026-12-26** — user chose per-user over global pins. |
+| P-A11 | Within the pinned group, docs keep `updated_at DESC` order (pin only floats the group); pinned cards get a small 📌 badge | PROVISIONAL (low risk, visual taste) — "most-recently-pinned first" or no badge are one-line changes. |
+
+### 16.12 Pinned documents (added 2026-12-26 — batch A4)
+
+Follow-up user request (2026-12-26), verbatim:
+
+> these are great. i would also like to be able to pin a or multiple documents
+> through the menue. the pinned docs would then be first in the list.
+
+"through the menue" = the §16.6 burger menu (the app's only menu). Per-user
+pin semantics **confirmed** (P-A10).
+
+#### Data model — no migration
+
+Additive table in `SCHEMA_SQL` (`IF NOT EXISTS` — same precedent as the v0.3
+additive tables: fresh and existing DBs pick it up on the next `openDb`;
+**no schema-version bump, no migration, no dry-run** — v3 stays v3):
+
+```sql
+CREATE TABLE IF NOT EXISTS user_pins (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  doc_id TEXT NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, doc_id)
+);
+CREATE INDEX IF NOT EXISTS idx_user_pins_doc ON user_pins(doc_id);
+-- (the doc_id index keeps the delete-doc FK cascade a lookup; the PK prefix
+-- covers delete-user)
+```
+
+#### Semantics
+
+- **Per-user (P-A10):** pins are invisible to other users. No `hub.publish`
+  on pin changes — viewer-local state; the client updates optimistically and
+  the list refetches on the next `render()` anyway.
+- Any user can pin any doc they can **access** (owner or grantee) — pinning
+  is personal organization, not a permission act. Inaccessible → 404 (§5.3).
+- Multiple pins allowed; no cap (the accessible-doc set bounds it anyway).
+- A pin on a doc that later becomes inaccessible is harmless: delete cascades
+  the row away; a revoked pin simply never matches an accessible doc in the
+  list.
+
+#### API
+
+| Method & path | Body | Returns | Notes |
+| --- | --- | --- | --- |
+| GET `/api/pins` | — | `string[]` | the current user's pinned doc ids (every pin row; harmless staleness per above) |
+| POST `/api/docs/:id/pin` | — | 204 | pin — idempotent (`INSERT OR IGNORE`); doc missing/inaccessible → **404**; no SSE publish |
+| DELETE `/api/docs/:id/pin` | — | 204 | unpin — idempotent no-op when unpinned; same 404 rule |
+
+#### `db.ts`
+
+- `pinDoc(db, docId, userId): void` — `INSERT OR IGNORE`.
+- `unpinDoc(db, docId, userId): boolean` — delete; changed-rows (the route
+  returns 204 either way).
+- `listPinnedDocIds(db, userId): string[]`.
+- `listDocs`: `LEFT JOIN user_pins p ON p.doc_id = d.id AND p.user_id = ?`
+  → `pinned` flag (two viewer params total); `ORDER BY (CASE WHEN
+  p.user_id IS NOT NULL THEN 0 ELSE 1 END), d.updated_at DESC` — pinned
+  group first, `updated_at DESC` within both groups (P-A11).
+
+#### Types
+
+`DocSummary` gains `pinned: boolean` (per viewer). `Doc` is unchanged — it
+stays viewer-independent (pin state rides on the list + `GET /api/pins`, not
+on single-doc fetches).
+
+#### Client
+
+- Module state `currentDocPinned: boolean` — reset alongside `currentDoc`
+  (top of `render()` + its catch), set in `docView` from `api.listPins()`
+  added to the existing `Promise.all` (no extra round-trip).
+- Burger menu (doc view): **"Pin"/"Unpin"** item (`data-action="pin"`, label
+  from `currentDocPinned`) — shown for **any** accessible doc (not
+  owner-only), between Sharing and Log out.
+- Click: `queueIfOffline('POST' | 'DELETE', '/api/docs/:id/pin')` → offline:
+  toast "Pin queued — syncs when online" (unpin: "Unpin queued — …");
+  online: `api.pinDoc`/`api.unpinDoc` → success flips `currentDocPinned`
+  (no toast — the menu item's next-open label is the feedback; the list
+  badge refreshes on the next list render); error → `reportError`, state
+  unchanged.
+- `docCard`: small **📌 badge** (`badge-pin`, title "Pinned") when
+  `doc.pinned` — alongside 🔒 (a doc can be both; P-A11).
+- `api.ts`: `listPins()`, `pinDoc(docId)`, `unpinDoc(docId)` thin wrappers.
+- `public/sw.js`: CACHE → v9 (shell changed).
+- DOM contract additions: `.menu-item[data-action="pin"]`, `.badge-pin`.
+
+#### Tests (A4 — `test/pin.test.ts`, new; feature-scoped per the
+`table.test.ts` precedent)
+
+Pin → doc appears first even when another doc was updated more recently;
+within-group order is `updated_at DESC`; **per-user isolation** (bob's pin
+leaves alice's list order and `DocSummary.pinned` untouched); double-pin
+idempotent; unpin-when-unpinned → 204; pin/unpin an inaccessible doc → 404;
+401 without a session; `GET /api/pins` reflects state; cascades: doc delete
+removes its pins, `store.deleteUser` removes that user's pins. Mechanical
+ripple: any test asserting the exact `DocSummary` shape gains `pinned:
+false`.
+
+#### E2E (A5 — `e2e/pin.spec.ts`)
+
+(1) create note A, then note B (B newer → B first by default); pin A via the
+burger → A jumps to first + 📌 badge; reload → persists; (2) unpin → B is
+first again; (3) e2e2's list is unaffected by e2e's pin (order + no badge —
+per-user). Offline pinning stays a manual/device item (§9).
+
+#### README (A5)
+
+Features list + a short "Pinned documents" section (per-user, burger menu,
+first in list).

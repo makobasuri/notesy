@@ -627,6 +627,32 @@ unaffected. Known gaps (documented in dnd.ts): no edge auto-scroll, no
 cross-doc drag, no keyboard reordering (a11y follow-up candidate); a second
 finger during a drag is ignored.
 
+## v0.4 A1 — Burger menu + logout move (PLAN §16.6)
+
+**Status: implemented 2026-12-26; gate GA1 pending (reviewer).** First v0.4
+batch, client-only. The standalone topbar "Log out" button is replaced by a
+burger menu:
+
+- `src/client/main.ts` — `renderUserArea` now shows `[profile icon +
+  username] [burger]`; the burger (`.btn-burger`, 44 px, aria-haspopup/
+  expanded, inline-SVG three-lines icon per P-A9) opens a `.burger-menu`
+  (`role="menu"`) built fresh on every click inside `.user-area`
+  (`position: relative`), holding the single "Log out" item
+  (`.menu-item[data-action="logout"]`; A3 prepends "Sharing"). Closes on item
+  click / Escape / outside click (document listeners added on open, removed
+  on close); first item focused on open, focus returns to the burger on
+  close. The logout flow moved **verbatim** (api.logout → clear
+  currentUser/stream/pending maps → SW cache-clear message → connState →
+  `#/` → render; error path keeps `reportError('Log out', err)`).
+- `public/styles.css` — `.btn-burger` / `.burger-menu` / `.menu-item` from
+  the existing `:root` tokens only; menu absolute `top: calc(100% + 8px);
+  right: 0`, min-width 180 px, panel-2 + border + radius + shadow, z-index 40
+  (dialogs use showModal → top layer). No animation (§16.6).
+- `public/sw.js` — CACHE `notesy-shell-v6` (shell changed).
+
+Verify: `npm run check` green; `npm run e2e` green (smoke + table specs don't
+touch the topbar — verified); manual phone-width protocol per the A1 prompt.
+
 ## Read first
 
 1. `PLAN.md` — architecture, API contract, batch plan, decision status (§13).

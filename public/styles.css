@@ -127,13 +127,59 @@ html, body {
   display: flex;
   align-items: center;
   gap: 6px;
+  /* v0.4 A1: anchor for the burger menu (positioned inside this box) */
+  position: relative;
 }
 .user-name { color: var(--muted); font-size: 0.85rem; }
 .user-icon { color: var(--muted); vertical-align: middle; margin-right: 6px; }
-/* extra breathing room between the profile name and the logout button */
+/* extra breathing room between the profile name and the burger button */
 @media screen and (min-width: 500px) {
     .user-area > .btn { margin-left: 12px; }
 }
+
+/* burger menu (v0.4 A1, PLAN §16.6) — ghost-styled 44px trigger + a panel
+   built fresh on open; no animation (decided in §16.6) */
+.btn-burger {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  justify-content: center;
+}
+.btn-burger:hover { color: var(--accent); }
+.burger-icon { display: block; }
+.burger-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  min-width: 180px;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.4);
+  /* above page content; dialogs use showModal() → top layer, so 40 is safe */
+  z-index: 40;
+}
+.menu-item {
+  font: inherit;
+  color: var(--text);
+  background: transparent;
+  border: none;
+  border-radius: calc(var(--radius) - 6px);
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  text-align: left;
+  cursor: pointer;
+}
+/* .btn-ghost hover convention: a colour change only (accent — the menu will
+   hold non-destructive items too, e.g. Sharing in A3) */
+.menu-item:hover { color: var(--accent); }
 
 .login-view { display: flex; justify-content: center; padding-top: 8vh; }
 .login-card {

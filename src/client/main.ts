@@ -1846,15 +1846,34 @@ const profileIcon = (): SVGElement => {
   return svg;
 };
 
-const renderUserArea = (): void => {
-  userArea.replaceChildren();
-  if (!currentUser) return;
-  const logoutButton = element(
-    'button',
-    { class: 'btn btn-ghost', title: 'Log out' },
-    'Log out',
+/** Burger icon (v0.4 A1, PLAN §16.6 / P-A9): three lines as inline SVG —
+ *  the ☰ text glyph renders inconsistently across phones. */
+const burgerIcon = (): SVGElement => {
+  const svg = svgEl('svg', {
+    class: 'burger-icon',
+    viewBox: '0 0 24 24',
+    width: '18',
+    height: '18',
+    'aria-hidden': 'true',
+    focusable: 'false',
+  });
+  svg.append(
+    svgEl('path', {
+      d: 'M4 6h16M4 12h16M4 18h16',
+      fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round',
+    }),
   );
-  logoutButton.addEventListener('click', () => {
+  return svg;
+};
+
+/**
+ * The topbar menu (v0.4 A1, PLAN §16.6) — built fresh on every burger click,
+ * appended inside .user-area (position: relative), closed on item click /
+ * Escape / outside click; focus goes to the first item on open and back to
+ * the burger on close. A3 prepends the "Sharing" item.
+ */
+const openBurgerMenu = (burger: HTMLButtonElement): void => {
+  const runAction = (action: 'logout'): void => {
     void api
       .logout()
       .then(() => {
@@ -1875,10 +1894,52 @@ const renderUserArea = (): void => {
         void render();
       })
       .catch((err) => reportError('Log out', err));
-  });
+  };
+  const menu = element('div', { class: 'burger-menu', role: 'menu' });
+  const item = (action: 'logout', label: string): HTMLElement => {
+    const el = element('button', {
+      class: 'menu-item', role: 'menuitem', type: 'button', 'data-action': action,
+    }, label);
+    el.addEventListener('click', () => { close(); runAction(action); });
+    return el;
+  };
+  const close = (): void => {
+    document.removeEventListener('click', onOutside, true);
+    document.removeEventListener('keydown', onKey, true);
+    menu.remove();
+    burger.setAttribute('aria-expanded', 'false');
+    burger.focus();
+  };
+  const onOutside = (ev: MouseEvent): void => {
+    if (!menu.contains(ev.target as Node) && ev.target !== burger) close();
+  };
+  const onKey = (ev: KeyboardEvent): void => { if (ev.key === 'Escape') close(); };
+  menu.append(item('logout', 'Log out')); // A3: the sharing item goes first
+  userArea.append(menu);
+  burger.setAttribute('aria-expanded', 'true');
+  document.addEventListener('click', onOutside, true);
+  document.addEventListener('keydown', onKey, true);
+  menu.querySelector<HTMLElement>('.menu-item')?.focus();
+};
+
+const renderUserArea = (): void => {
+  userArea.replaceChildren();
+  if (!currentUser) return;
+  const burger = element(
+    'button',
+    {
+      class: 'btn btn-burger',
+      type: 'button',
+      'aria-label': 'Menu',
+      'aria-haspopup': 'true',
+      'aria-expanded': 'false',
+    },
+    burgerIcon(),
+  );
+  burger.addEventListener('click', () => openBurgerMenu(burger));
   userArea.append(
     element('span', { class: 'user-name' }, profileIcon(), currentUser.username),
-    logoutButton,
+    burger,
   );
 };
 

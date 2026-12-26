@@ -1398,10 +1398,13 @@ const tableView = (doc: Doc, initialData: TableData): HTMLElement => {
       element(
         'tr',
         { class: 'table-sums' },
-        element('td', { class: 'sum-label' }, 'Sum'),
-        // One cell per column (qualifying → total, else empty); the title
-        // names the column so the total is unambiguous even though the
-        // leading "Sum" label cell shifts the row one position right.
+        // One cell per column — each total sits under its own column (the
+        // old leading "Sum" label cell shifted every total one position
+        // right, user 2026-12-26). Qualifying columns carry a small "sum"
+        // hint over the total; a future dropdown could offer more
+        // aggregates (multiplication, division, … — deferred, much later).
+        // The trailing filler keeps the footer band across the row-delete
+        // column, matching the thead filler.
         ...sums.map((entry) =>
           element(
             'td',
@@ -1409,9 +1412,15 @@ const tableView = (doc: Doc, initialData: TableData): HTMLElement => {
               'data-col': entry.column.id,
               title: `Sum of "${entry.column.title || '(untitled)'}"`,
             },
-            entry.sum ?? '',
+            ...(entry.sum === null
+              ? []
+              : [
+                  element('span', { class: 'sum-hint' }, 'sum'),
+                  element('span', { class: 'sum-value' }, entry.sum),
+                ]),
           ),
         ),
+        element('td', { class: 'table-filler', 'aria-hidden': 'true' }),
       ),
     );
   };
@@ -1618,7 +1627,9 @@ const tableView = (doc: Doc, initialData: TableData): HTMLElement => {
     );
 
   /** A real <table> for semantics/a11y (§15.2), wrapped for horizontal
-   *  scroll when columns outgrow the viewport. */
+   *  scroll when columns outgrow the viewport. The trailing filler <th> is
+   *  empty — it lets the header band extend across the row-delete column
+   *  (user 2026-12-26), same role as the tfoot filler cell. */
   const buildTable = (): HTMLElement => {
     const foot = buildSumsFoot();
     const pending = pendingTableRows.get(doc.id);
@@ -1628,7 +1639,16 @@ const tableView = (doc: Doc, initialData: TableData): HTMLElement => {
       element(
         'table',
         { class: 'table-el' },
-        element('thead', {}, element('tr', {}, ...columns.map(columnHead))),
+        element(
+          'thead',
+          {},
+          element(
+            'tr',
+            {},
+            ...columns.map(columnHead),
+            element('th', { class: 'table-filler', 'aria-hidden': 'true' }),
+          ),
+        ),
         element(
           'tbody',
           {},

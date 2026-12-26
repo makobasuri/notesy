@@ -429,9 +429,21 @@ html, body {
 }
 .table-el { border-collapse: collapse; width: 100%; }
 
-.table-col {
+.table-el thead {
   background: var(--panel-2);
+}
+
+.table-el thead tr,
+.table-el .table-row {
   border-bottom: 1px solid var(--border);
+}
+
+.table-el th + th,
+.table-el td + td {
+  border-left: 1px solid var(--border);
+}
+
+.table-col {
   padding: 6px 8px;
   text-align: left;
   vertical-align: top;
@@ -469,7 +481,6 @@ html, body {
 .col-title-edit:focus { outline: none; }
 
 .table-cell {
-  border-bottom: 1px solid var(--border);
   padding: 6px 10px;
   cursor: text;
   overflow-wrap: anywhere;
@@ -494,15 +505,26 @@ html, body {
 .table-cell-row-delete { padding: 2px 4px; text-align: right; }
 .btn-row-delete { min-width: 32px; min-height: 32px; padding: 0; justify-content: center; }
 
-/* sums (§15.2, P-T2): tfoot row — "Sum" label + totals of qualifying
-   columns; non-qualifying columns get an empty cell */
+/* empty filler cell over the row-delete column (thead <th> / tfoot <td>) —
+   lets the header and footer bands extend across it (user 2026-12-26) */
+.table-filler { padding: 0; }
+
+/* sums (§15.2, P-T2): tfoot row — one cell per column; a qualifying column
+   carries a small muted "sum" hint over the total (no label column: it used
+   to shift every total one position right). Non-qualifying cells are empty. */
 tfoot .table-sums td {
   background: var(--panel-2);
   border-top: 2px solid var(--border);
   font-weight: 600;
   padding: 6px 10px;
 }
-tfoot .sum-label { color: var(--muted); }
+.sum-hint {
+  display: block;
+  font-size: 0.72em;
+  font-weight: 400;
+  color: var(--muted);
+}
+.sum-value { display: block; }
 
 /* card layout (≤640 px AND >3 columns, P-T3): both layouts are always in
    the DOM; .is-cards on .table-view switches which shows. display:none also

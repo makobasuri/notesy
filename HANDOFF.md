@@ -282,6 +282,30 @@ consecutively, ~10 s per run; `npm run check` 58/58, fail 0. Suite note:
 with leftover docs — Playwright manages its own scratch server (fresh DB per
 start); kill strays by port PID before a run.
 
+## Table view polish (user requests, 2026-12-26)
+
+**Status: implemented; `npm run check` + `npm run e2e` green.** Post-T3
+polish on the table view (built on the user's own styling adjustments —
+thead background, row/cell borders — which are committed with this change):
+
+1. **Filler column** — thead gains an empty `th.table-filler` after the
+   column headers (tfoot a matching `td.table-filler`): the header/footer
+   background now extends across the row-delete column instead of stopping
+   one cell short. `aria-hidden`, no min-width (the shared column sizing
+   comes from the delete column itself).
+2. **Sums without the "Sum" label column** — the leading `td.sum-label`
+   ("Sum") is gone: it shifted every total one position right (the last
+   column's total landed under the delete column). Each qualifying column's
+   footer cell now holds a small muted `.sum-hint` ("sum") over the
+   `.sum-value` total — totals stay under their own columns. Non-qualifying
+   cells stay empty. e2e spec 6 updated to the new DOM (and pins the
+   filler); PLAN §15.5 DOM contract updated.
+
+**Deferred idea (user, 2026-12-26 — much later session, not planned):**
+the "sum" hint could become a dropdown offering other Excel-like aggregates
+per column (multiplication, division, …). The `.sum-hint`/`.sum-value`
+split and the per-column footer cells are shaped for it; nothing built.
+
 ## B7 — perf diagnosis (v0.2, PLAN §14.1)
 
 **Status: COMPLETE (2026-12-23).** Local sanity run + both NAS probe runs

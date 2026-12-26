@@ -158,17 +158,21 @@ test('6. numeric columns sum; text-only columns do not', async ({ page }) => {
 
   const sums = page.locator('tfoot .table-sums');
   await expect(sums).toBeVisible();
-  await expect(sums.locator('.sum-label')).toHaveText('Sum');
+  // No label column: each total sits under its own column with a small
+  // "sum" hint (user 2026-12-26); the trailing filler covers the delete col.
+  await expect(sums.locator('.sum-label')).toHaveCount(0);
+  await expect(page.locator('thead th.table-filler')).toHaveCount(1);
   const qtyCol = await page.locator('th.table-col').nth(0).getAttribute('data-col-id');
   const notesCol = await page.locator('th.table-col').nth(1).getAttribute('data-col-id');
   // Strict majority (2 of 3 non-empty cells numeric) → sums numeric cells only.
-  await expect(sums.locator(`td[data-col="${qtyCol}"]`)).toHaveText('3');
-  // All-text column → no total.
+  await expect(sums.locator(`td[data-col="${qtyCol}"] .sum-hint`)).toHaveText('sum');
+  await expect(sums.locator(`td[data-col="${qtyCol}"] .sum-value`)).toHaveText('3');
+  // All-text column → no total, no hint.
   await expect(sums.locator(`td[data-col="${notesCol}"]`)).toHaveText('');
 
   // Float noise is formatted away: 1 + 2 + 0.1 → "3.1".
   await setCell(page, 2, 0, '0.1');
-  await expect(sums.locator(`td[data-col="${qtyCol}"]`)).toHaveText('3.1');
+  await expect(sums.locator(`td[data-col="${qtyCol}"] .sum-value`)).toHaveText('3.1');
 
   // No qualifying column anywhere → no tfoot at all.
   await page.getByRole('link', { name: '← All documents' }).click();

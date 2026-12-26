@@ -913,7 +913,8 @@ main.ts grows to ~1500 lines, accepted). New section
 | row | `tr.table-row[data-row-id="<id>"]` (card: `.table-card[data-row-id]`) |
 | cell | `td.table-cell[data-cell="<colId>"]` → `.cell-text` / `a.cell-link` / input `.cell-edit` |
 | row delete | `.btn-row-delete` |
-| sums | `tfoot .table-sums` (first cell text "Sum"); card mode: `.table-sums-card` |
+| filler | `th.table-filler` (thead) / `td.table-filler` (tfoot) — empty, spans the row-delete column so header/footer bands extend across it (user 2026-12-26) |
+| sums | `tfoot .table-sums` — one cell per column (`td[data-col]`, no label column); qualifying: `.sum-hint` ("sum") + `.sum-value`; card mode: `.table-sums-card` |
 | card field | `.table-card-field` → `.card-field-label` (+ `.card-field-move-left/right`), `.card-field-value` |
 | setup dialog | `.table-setup-dialog` with `#setup-columns` (count input), `.setup-col-title` inputs, buttons "Cancel"/"Create" |
 | empty state | `.empty` with the §15.2 text |

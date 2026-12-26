@@ -11,9 +11,11 @@ Deliberately simple: one process, one SQLite file, no build-tooling beyond
   another can add items to the same list from their phone and see changes
   immediately.
 - **Non-goals:** roles/admin panel, sharing private notes with specific
-  people, per-document edit permissions, CRDT/offline-first merge semantics,
-  mobile-native apps, encryption at rest, full-text search (cheap LIKE-based
-  search may be added later if asked).
+  people *(SUPERSEDED by v0.4 §16 — explicit per-user sharing is now a goal)*,
+  per-document edit permissions *(revised by §16.2 — RW access is a single
+  grant)*, CRDT/offline-first merge semantics, mobile-native apps, encryption
+  at rest, full-text search (cheap LIKE-based search may be added later if
+  asked).
 
 ## 1. Tech stack (decided)
 
@@ -157,6 +159,9 @@ for a household app, not a multi-tenant product.
    private docs: owner only, since others get 404). User decision
    2026-12-20. Anyone signed in can edit shared docs — no per-doc edit
    permissions (non-goal).
+   **SUPERSEDED for v0.4 by §16.2:** the `private` flag is replaced by an
+   explicit per-user RW access list (`doc_access`); the 404-never-403 rule
+   carries over in ACL form.
 4. **Brute force — progressive lockout (user decision):** per-username
    counter. Failures 1–3 are normal; from failure #4 onward each failed
    attempt sets `lockUntil = now + 5 min` (consecutive failures keep pushing
@@ -1015,3 +1020,427 @@ else warrants it.
 | P-T6 | Delete confirmations | **REVISED + CONFIRMED 2026-12-25**: row delete ALSO confirms via `confirmDialog` (was: no confirm, item precedent). Column delete keeps its confirm. |
 | P-T7 | Setup dialog defaults: 3 columns, titles "Column 1..3", doc title "Untitled table" | PROVISIONAL (no objection raised; low risk, pure defaults). |
 | P-T8 | Cell text stored verbatim (no trim); titles ARE trimmed (item precedent) | PROVISIONAL (no objection raised; low risk; one server-side change in T1 if wanted). |
+
+---
+
+## 16. v0.4 — Explicit per-document access + burger menu (2026-12-26)
+
+User request, verbatim (2026-12-26):
+
+> i would like to redesign the privacy/account things and the logout button.
+>
+> id like new documents to be private on creation, and i would like to be able
+> to delibaratly set the users, who can have rw access to them (no separate
+> read and write access, just both). its fine for all users to see all other
+> users. so the list of users can be a checklist. id like this list to be in a
+> modal dialog, like the yes / no delete prompt, with save and cancel for
+> button names. the trigger for the modal should be inside a burger menu and a
+> button with the title of: "Set Access" or a better, short name if you can
+> think of one.
+>
+> id like the logout button to also be in a burger menue.
+>
+> lets make a plan for the coder, that it can go through in chunks.
+
+### 16.1 Goal & non-goals
+
+**Goal:** replace the `private` boolean with an explicit per-user **RW access
+list**. New docs are private on creation (owner only). The owner grants access
+to named users in a checklist modal (Save/Cancel) opened from a **burger
+menu**; the same burger menu holds **Log out** (moved off the topbar).
+
+**Non-goals (explicitly out of scope):**
+
+- Read-only access tier — access is RW, full stop (user: "no separate read
+  and write access, just both").
+- Guest/anonymous links, access expiry, audit log of access changes.
+- Per-item/per-column permissions (docs are the ACL unit — unchanged).
+- UI account management (accounts stay CLI-only, §5.1).
+- Changing the §7 sync/conflict model (events still carry ids; clients
+  refetch; LWW per §7.1).
+
+**Supersedes:** the `private`-flag semantics of §3/§4/§5.3 (the visibility
+rule becomes ACL-based — §16.2) and §1's non-goal "sharing private notes with
+specific people" (now a goal). §5.3's 404-never-403 existence-leak rule and
+the owner-only privacy-toggle rule carry over in ACL form.
+
+### 16.2 Access model (decided)
+
+1. **ACL table.** `doc_access(doc_id, user_id)` — a grant = a row. A doc is
+   accessible iff `owner_id = viewer` **OR** a `doc_access` row exists for
+   (doc, viewer). No `private` column anymore; "private" = "zero grants".
+   Items/table columns/rows inherit doc visibility exactly as before (no ACL
+   on children).
+2. **RW is one notion.** A grantee can read, edit title/content, add/toggle/
+   delete/edit items, all table ops — and **delete the doc** (P-A2: matches
+   the old shared-doc rule "anyone who can access can delete", user decision
+   2026-12-20). The owner cannot be removed from their own doc.
+3. **Owner-only management.** Only the doc owner may change the access set
+   (server: 403 for a grantee who tries; the client hides the trigger from
+   non-owners entirely — P-A4). Grantees do not see "Sharing" in their burger
+   menu.
+4. **Private on creation.** `POST /api/docs` no longer accepts a privacy
+   field; every new doc starts with zero grants (owner only). The old
+   "Private — only me" checkbox in the doc title row is **removed** — the
+   Sharing dialog replaces it (one way to manage access, no dead toggle).
+5. **User list is public to signed-in users.** `GET /api/users` returns
+   `{id, username}` for every user (never password material). User decision
+   2026-12-26: "its fine for all users to see all other users". The dialog
+   checklist is fed by this endpoint.
+6. **Deletion cascades.** `doc_access` rows cascade on doc delete (owner or
+   grantee) and on user delete (`npm run delete-user` needs no change — the
+   FK does it). Pinned by a test.
+7. **Existing data (migration).** `private = 1` docs → zero grants (unchanged
+   behavior). `private = 0` docs → a grant for **every user except the
+   owner** — today's "visible to everyone" is preserved and the owner can
+   restrict later from the dialog (P-A1, flagged for review; the alternative
+   "make everything private" would wipe the household's shared lists).
+
+### 16.3 API contract
+
+Conventions unchanged (§4): JSON bodies, `{error}` + proper status, session
+gate, 64 KB cap, `application/json` required (§5.5). Changed/new rows:
+
+| Method & path | Body | Returns | Notes |
+| --- | --- | --- | --- |
+| GET `/api/users` | — | `User[]` | **new**; any signed-in user; `{id, username}` only, `ORDER BY username` (via existing `store.listUsers`, mapped in the route) |
+| PUT `/api/docs/:id/access` | `SetAccessBody {userIds}` | `Doc` 200 | **new**; full-replace of the grant set. Doc missing/inaccessible → **404** (§5.3); accessible but not owner → **403** `only the owner can change access` (the private-toggle 403 precedent). Validation: `userIds` array of strings, length ≤ `MAX_ACCESS_USERS` (50); duplicates silently deduped (set semantics); every id must exist → else 400 `unknown user id`; owner id present → 400 `the owner always has access` (strict — the client never sends it). One transaction: delete-then-insert. Publishes `doc.upsert`. Does **not** bump `docs.updated_at` (an access change shouldn't jump the list — P-A5) |
+| POST `/api/docs` | `CreateDocBody` | `Doc` 201 | `private` field **removed** from the body type; docs always start with zero grants |
+| PATCH `/api/docs/:id` | `UpdateDocBody` | `Doc` | `private` **removed**; `title`/`content` only; the old owner-only-privacy 403 block is deleted; "nothing to update" = both fields undefined. (A stale queued body carrying `private` hits this 400 path and the outbox drops it with a notice — self-healing, no crash) |
+| everything else | — | — | unchanged; the SSE per-subscriber filter (`viewerCanSee` → `canAccessDoc`) becomes ACL-aware automatically |
+
+`Doc` responses now carry `accessUserIds` (grantees, owner excluded, sorted
+by username for determinism); `DocSummary` carries `accessCount` (0 = private
+→ 🔒 badge). No new SSE event types — `doc.upsert` covers access changes
+(§7 pattern: clients refetch; the filter drops revoked users' streams).
+
+### 16.4 Data model + migration v2→v3
+
+New table (added to `SCHEMA_SQL` with `IF NOT EXISTS` — fresh DBs get it
+immediately; the `docs` baseline in `SCHEMA_SQL` **stays at the v1 shape**
+including `private`, per the established "fresh DBs run the migration chain"
+philosophy from §15.3 — do NOT redefine it here):
+
+```sql
+CREATE TABLE IF NOT EXISTS doc_access (
+  doc_id TEXT NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (doc_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_doc_access_user ON doc_access(user_id);
+-- (the user_id index keeps the delete-user FK cascade a lookup, not a scan)
+```
+
+**Migration v2→v3** (`migrateV2ToV3` in `db.ts`, guarded by
+`meta.schema_version < 3`; `openDb` runs V1ToV2 then V2ToV3 — fresh DBs
+converge on v3 exactly as they do on v2 today). Structure mirrors
+`migrateV1ToV2` **exactly** (same FKs-OFF-around-transaction pattern — the
+probed 2026-12-25 lesson: with FKs ON, `DROP TABLE docs` cascades items and
+doc_access away; DDL is transactional, so SQLITE_READONLY mid-way rolls back
+cleanly, §15.3 permissions safety):
+
+1. `PRAGMA foreign_keys = OFF`; `BEGIN`.
+2. **Backfill while `private` still exists** (parameter = `Date.now()`):
+   ```sql
+   INSERT INTO doc_access (doc_id, user_id, created_at)
+   SELECT d.id, u.id, ? FROM docs d CROSS JOIN users u
+   WHERE d.private = 0 AND u.id <> d.owner_id;
+   ```
+3. **Rebuild docs without `private`** (standard SQLite §4.4 procedure —
+   `docs_v3` = v2 columns minus `private`, same `CHECK (kind IN
+   ('note','checklist','table'))`; copy; `DROP TABLE docs`; rename).
+4. `COMMIT`; `PRAGMA foreign_keys = ON`; `PRAGMA foreign_key_check` → throw
+   on any violation (same as V1ToV2); set `meta.schema_version = 3`.
+
+**Operational notes (same protocol as §15.3):** back up `data/notesy.db`
+before the first v0.4 server start; A2's acceptance includes a dry-run —
+byte-copy the live trio (`notesy.db` + `-wal` + `-shm`) to `/tmp/opencode/`,
+run `openDb` against the copy, verify docs/items/tables intact, `schema_version
+= 3`, and backfill correct (private doc → no rows; shared doc → rows for all
+non-owner users); record the result in HANDOFF. One-uid-per-start-cycle rule.
+**The migration is NOT backward-compatible** (the `private` column is gone):
+rolling back the A2 commit requires restoring the pre-upgrade DB backup —
+documented in §16.10.
+
+### 16.5 Shared type surface (exact — `src/shared/types.ts`)
+
+```ts
+export interface Doc {
+  id: string;
+  kind: DocKind;
+  title: string;
+  content: string;
+  ownerId: string;          // unchanged — creator, always has access
+  /** Users granted RW access (owner excluded). Empty = private. §16.2 */
+  accessUserIds: string[];  // REPLACES `private: boolean`
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DocSummary {
+  // ...unchanged fields (ownerName, itemCount, doneCount, rowCount)...
+  accessCount: number;      // REPLACES `private: boolean`; 0 → 🔒 badge
+}
+
+// CreateDocBody: `private` field REMOVED (docs are private on creation, §16.2.4)
+// UpdateDocBody: `private` field REMOVED (title/content only)
+
+/** PUT /api/docs/:id/access — full replacement of the grant set. §16.3 */
+export interface SetAccessBody {
+  userIds: string[];
+}
+```
+
+Ripple map (mechanical, no discretion): `db.ts` (`DocRow`, `toDoc`,
+`DocListRow`, `LIST_DOCS_SQL`, `createDoc`, `DocPatch`/`updateDoc`),
+`auth.ts` (`canAccessDoc`), `app.ts` (create/patch routes), `main.ts`
+(`privateToggle` removal, `docCard` badge), tests (see §16.7). The client
+never sends `private` anywhere (verified: `newDocToolbar` bodies carry no
+privacy field).
+
+### 16.6 Client design
+
+#### Burger menu (A1, extended by A3)
+
+- **Topbar user area** becomes `[profile icon + username] [burger ☰]` — the
+  standalone Log out button is gone (user request). Burger: `.btn-burger`,
+  44 px target, ghost styling, `aria-label="Menu"`, `aria-haspopup="true"`,
+  `aria-expanded`; icon = inline SVG three lines (☰ glyph can render
+  inconsistently across phones; the logo's inline-SVG precedent applies —
+  P-A9).
+- **The menu is built fresh on every burger click** (no stale state): a
+  `.burger-menu` panel (`role="menu"`) appended **inside `.user-area`**
+  (which gets `position: relative`), `position: absolute; top: calc(100% +
+  8px); right: 0`, panel-2 background + border + radius + shadow tokens,
+  min-width 180 px, z-index above content. Items are `.menu-item`
+  (`role="menuitem"`, 44 px, full-width, text-left, hover tone):
+  - `data-action="sharing"` — "Sharing" — **only when** the current doc is
+    open AND owned by the current user (A3).
+  - `data-action="logout"` — "Log out" — always; runs the **existing logout
+    flow verbatim** (`api.logout()` → clear `currentUser`/streams/pending
+    maps → SW cache-clear message → `#/` → login). A1 ships the menu with
+    this item only.
+- **Close behavior:** item click, `Escape`, or a click outside the menu+
+  burger (document listener added on open, removed on close). Focus: first
+  item focused on open; focus returns to the burger on close. `aria-expanded`
+  toggles. No animation needed (skip it — less code, no reduced-motion
+  question).
+
+#### Access dialog — "Sharing" (A3)
+
+Themed `<dialog>` + `showModal()` exactly like `confirmDialog`/
+`tableSetupDialog` (Escape + backdrop click = cancel; focus trap for free;
+no native confirm). Name: **"Sharing"** (menu item + dialog title) — shorter
+than "Set Access" and familiar from Google Docs/iOS (P-A3; a rename is a
+two-string change if the user objects).
+
+- **Title row:** `Sharing` (h2) + muted line with the doc title.
+- **Helper text:** "You always have access to this document. Choose who else
+  can view and edit it." (makes the unified RW + owner-implicit rule clear).
+- **Checklist:** `GET /api/users`, **excluding the owner**, one
+  `.access-row` per user: checkbox + username; pre-checked from
+  `doc.accessUserIds`. Scrollable list (`max-height: 50vh; overflow: auto`)
+  for households that outgrow one screen.
+- **Failure-to-load rule (anti mass-revoke, P-A7):** if the users fetch
+  fails, the dialog does **not** open — toast + `reportError` instead. An
+  empty-but-rendered checklist with a working Save would revoke everyone.
+- **Buttons:** `Cancel` (btn-ghost) and `Save` (btn-accent) — the exact
+  names the user asked for. Save focused on open (confirmDialog precedent).
+- **Save flow:** collect checked ids; if the set equals `doc.accessUserIds`
+  → close silently (no request). Otherwise `queueIfOffline('PUT', …)` first:
+  offline → toast "Access queued — syncs when online", close (the widened
+  outbox replays it; full-replace semantics make replay LWW-safe per §7.1).
+  Online → `markOwnMutation('doc:<id>')` (suppress the `doc.upsert` echo —
+  no view rebuild under the dialog), `api.setDocAccess` → success: update
+  `currentDoc` from the response, toast "Access saved", close. Error: show
+  the server message in a `.access-error` row (`role="alert"`) and **keep the
+  dialog open** (login-form precedent — the user can retry without redoing
+  the checklist).
+- **Current-doc state:** module-level `let currentDoc: Doc | null = null` in
+  `main.ts` — reset at the top of every `render()` call and in its catch
+  block, set in `docView` after a successful fetch. The burger menu (built
+  on click) reads it for the Sharing item; the dialog reads it for the
+  initial checklist. Stale-`currentDoc` edge (doc deleted remotely while the
+  dialog is open): Save fails 404 → error row → next resync clears it.
+  Accepted.
+
+#### Reference sketches (patterns to copy, not reinvent)
+
+Burger menu mechanics (A1):
+
+```ts
+const openBurgerMenu = (burger: HTMLButtonElement): void => {
+  const menu = element('div', { class: 'burger-menu', role: 'menu' });
+  const item = (action: 'logout', label: string): HTMLElement => {
+    const el = element('button', {
+      class: 'menu-item', role: 'menuitem', type: 'button', 'data-action': action,
+    }, label);
+    el.addEventListener('click', () => { close(); runAction(action); });
+    return el;
+  };
+  const close = (): void => {
+    document.removeEventListener('click', onOutside, true);
+    document.removeEventListener('keydown', onKey, true);
+    menu.remove();
+    burger.setAttribute('aria-expanded', 'false');
+    burger.focus();
+  };
+  const onOutside = (ev: MouseEvent): void => {
+    if (!menu.contains(ev.target as Node) && ev.target !== burger) close();
+  };
+  const onKey = (ev: KeyboardEvent): void => { if (ev.key === 'Escape') close(); };
+  menu.append(item('logout', 'Log out')); // A3: sharing item goes first
+  userArea.append(menu);
+  burger.setAttribute('aria-expanded', 'true');
+  document.addEventListener('click', onOutside, true);
+  document.addEventListener('keydown', onKey, true);
+  menu.querySelector<HTMLElement>('.menu-item')?.focus();
+};
+```
+
+(The `close()`/`runAction` ordering inside `item()`'s handler is the
+executor's only freedom — everything else is decided above. `element()`'s
+attrs map takes strings; booleans like `aria-expanded` set later via
+`setAttribute`, matching the codebase's existing usage.)
+
+Access dialog skeleton (A3) — copy `confirmDialog`'s promise/backdrop/cancel
+structure and `tableSetupDialog`'s themed-dialog structure; the Save handler
+follows `saveDocField`'s queue→mark→api→toast/error shape. DOM contract:
+
+| Node | Selector |
+| --- | --- |
+| dialog / card | `.access-dialog` / `.access-card` |
+| title / doc line | `.access-title` / `.access-doc-title` |
+| helper text | `.access-help` |
+| list / row / checkbox | `.access-list` / `.access-row[data-user-id="<id>"]` / `.access-check` |
+| error row | `.access-error` (`role="alert"`, empty when hidden) |
+| buttons | `.btn-save` ("Save") / `.btn-cancel` ("Cancel") |
+| burger / menu / items | `.btn-burger` / `.burger-menu[role="menu"]` / `.menu-item[data-action]` |
+
+Other client changes:
+
+- `docCard`: 🔒 badge when `accessCount === 0` (title "Private — only you");
+  no shared-count hint (keeps cards clean — P-A8).
+- `privateToggle` + its `docView` title-row usage: **deleted** (A2).
+- `api.ts`: `listUsers()` and `setDocAccess(docId, userIds)` thin wrappers
+  (A3); everything else unchanged.
+- `outbox.ts` + `queueIfOffline`: method union widened to
+  `'POST' | 'PATCH' | 'DELETE' | 'PUT'` (A3 — `flushOutbox` is
+  method-generic; existing queued entries are unaffected).
+- `public/sw.js`: bump `CACHE` per the §15.5 convention in every batch that
+  changes the shell — A1 → v6, A2 → v7, A3 → v8 (comment the reason, as v5
+  does).
+- Hard rules unchanged: `textContent` only, no inline styles (CSP
+  `style-src 'self'`), dark `:root` tokens, no new deps, functional style.
+
+### 16.7 Test strategy
+
+- **`test/migration.test.ts` (new, A2):** hand-built v2 fixture (temp file,
+  v2 `docs` shape incl. `private`, users alice+bob, one `private=1` doc, one
+  `private=0` doc with items, one `private=0` table-kind doc owned by bob) →
+  `openDb` → assert: `schema_version = 3`; private doc → zero access rows;
+  shared docs → rows for every non-owner user; all doc content/items intact;
+  re-running `openDb` on the same file is a no-op (idempotent); a fresh
+  `:memory:` DB lands directly on v3 with `doc_access` present. Pattern: the
+  v1→v2 migration test in `table.test.ts`.
+- **`test/auth.test.ts` (A2, rewrite of the private-doc section):** docs are
+  private on creation (`accessUserIds: []`; non-owner 404 on read/write/
+  delete/items — the old 404 assertions, minus the `private` body field);
+  grant flow (`PUT access` → grantee reads+writes → revoke → 404 again);
+  access-endpoint validation (unknown id 400, owner-in-list 400, non-array
+  400, >50 400, grantee gets 403); grantees MAY delete the doc (P-A2);
+  `GET /api/users` (401 unauthenticated; 200 lists all users, no password
+  fields); doc list filters by ACL + `accessCount` values; `store.deleteUser`
+  cascades `doc_access` rows (doc stays with the owner, grant gone).
+- **`test/api.test.ts` (A2):** create assertion `private: false` →
+  `accessUserIds: []`; `createListWith` drops the `private` option; the B13
+  reorder-private test creates without grants (the new default) and keeps its
+  404 assertion.
+- **`test/table.test.ts` (A2):** `createTable` drops the `private` option;
+  the "private non-owner 404" test creates without grants. **Rule for every
+  suite: a test that needs cross-user access must grant it explicitly via
+  `PUT /api/docs/:id/access`; a test asserting inaccessibility just creates
+  without granting (the default now).** Mechanical — no discretion.
+- **`test/sse.test.ts` (A2):** "private doc events reach the owner only" →
+  doc created ungranted: bob receives nothing; after granting bob, bob
+  receives events (this also pins the grant-flow filtering).
+- **E2E (A4):** `scripts/e2e-server.mjs` seeds a second user
+  (`e2e2` / `e2e2-password`, same pattern as `e2e`); `e2e/fixtures.ts` gains
+  a `page2` fixture (own browser context, same forced-online init script —
+  extract the script into a shared const so the fixture and `page` can't
+  drift); `e2e/helpers.ts`: `login(page, {username, password} = {})` with the
+  current values as defaults (existing specs unchanged). New
+  `e2e/access.spec.ts` covers: (1) create note as e2e → 🔒 badge on its card;
+  e2e2's list lacks it; direct `#/doc/<id>` shows the error view; (2) e2e:
+  burger → Sharing → check e2e2 → Save → toast; e2e2 sees + edits the doc
+  (add item, reload proves persistence); (3) revoke → e2e2 loses it; (4)
+  e2e2's burger menu in a shared doc has NO Sharing item (owner-only, P-A4);
+  (5) Log out lives in the burger → login screen returns. Selectors per the
+  §16.6 DOM contract. Existing smoke/table specs verified not to touch the
+  topbar/logout — no changes expected there.
+- Gate stays `npm run check` (browser-free, P-T5); e2e stays `npm run e2e`.
+
+### 16.8 Batches (ordered; no design decisions left open)
+
+Executor rules unchanged from §10/§14/§15.7: one batch per commit; do not
+redesign — stop and escalate if a batch looks wrong; `npm run check` green at
+every commit; `textContent` only; no new deps; update the HANDOFF status line
+in each batch's commit. Prompt files (`prompts/aN-*.md`) are written **as
+each gate passes** (§14.6 convention) — `prompts/a1-burger-menu-coder.md` is
+committed with this plan.
+
+| # | Batch | Files | Acceptance criteria | Verify |
+| --- | --- | --- | --- | --- |
+| A1 | Burger menu + logout move (client only) | `src/client/main.ts` (renderUserArea restructure; menu built on click; logout flow moved verbatim; menu holds Log out only), `public/styles.css` (burger + menu styles, tokens only), `public/sw.js` (CACHE v6) | topbar shows `[icon username] [burger]` (no standalone logout); menu opens/closes per §16.6 (Escape, outside click, item click; focus in/out; aria-expanded); logout works end-to-end (state cleared, SW caches cleared, login screen); 360 px viewport clean; `npm run check` + `npm run e2e` (smoke+table) green | `npm run check`; `npm run e2e`; manual: open/close/logout on phone-width viewport |
+| A2 | Access model: server + migration + tests + client ripple | `src/shared/types.ts` (§16.5), `src/server/db.ts` (§16.4: doc_access, migrateV2ToV3, getDoc accessUserIds, listDocs ACL+accessCount, createDoc/updateDoc private removal, setDocAccess), `src/server/auth.ts` (canAccessDoc ACL), `src/server/app.ts` (GET /api/users, PUT /api/docs/:id/access per §16.3; create/patch private removal), `src/client/main.ts` (privateToggle removal; docCard badge via accessCount), `src/client/api.ts` — none needed, `test/migration.test.ts` (new), `test/auth.test.ts`, `test/api.test.ts`, `test/table.test.ts`, `test/sse.test.ts` (all per §16.7), `public/sw.js` (CACHE v7), HANDOFF (dry-run record) | every §16.3 row behaves exactly as specified; migration tested (fixture + idempotency + fresh-DB) AND dry-run on a byte-copy of the live `data/notesy.db` recorded in HANDOFF (§15.3 protocol: /tmp/opencode scratch, one-uid rule); all existing tests updated per the §16.7 rule and green; manual curl flow: create (private) → grant bob → bob reads/writes → revoke → bob 404 | `npm run check` (old ~38 + new tests); `npm run e2e` green; dry-run output recorded in HANDOFF |
+| A3 | Sharing dialog (client) | `src/client/main.ts` (currentDoc state; Sharing menu item owner-only; accessDialog per §16.6), `src/client/api.ts` (listUsers, setDocAccess), `src/client/outbox.ts` + `queueIfOffline` (PUT widening), `public/styles.css` (dialog + checklist styles), `public/sw.js` (CACHE v8) | full flow: owner doc view → burger → Sharing → checklist pre-checked from accessUserIds → Save → toast + echo suppressed; unchanged set closes silently; server error keeps dialog open with the message; users-fetch failure → no dialog + toast; offline queues ("Access queued"); non-owners and the list view show no Sharing item; Escape/backdrop cancel writes nothing; 390 px viewport usable | `npm run check`; `npm run e2e` green; manual: two-browser sharing round-trip |
+| A4 | E2E + docs wrap-up | `scripts/e2e-server.mjs` (second user), `e2e/fixtures.ts` (page2 + shared online-script const), `e2e/helpers.ts` (parameterized login), `e2e/access.spec.ts` (new, §16.7 list), `README.md` (privacy section rewrite: private-on-creation, granting, burger menu; backup-before-upgrade note), `HANDOFF.md` (status), `PLAN.md` (mark §16.11 decisions per gate outcomes) | all §16.7 e2e cases green; full suite green; README walkthrough of the sharing flow works; `npm run check` green | `npm run e2e`; `npm run check`; user device acceptance (GA4) |
+
+Batch order rationale: A1 is client-only (zero type ripple, instant win,
+verifiable on its own); A2 is the security-critical server batch — it carries
+the migration and ALL test updates, plus the minimal client ripple the type
+change forces (privateToggle removal, badge); A3 builds the dialog on A1's
+menu machinery; A4 proves the whole flow e2e and updates docs. Every commit
+compiles and passes `npm run check`.
+
+### 16.9 Milestone gates
+
+| Gate | When | Who | What is checked |
+| --- | --- | --- | --- |
+| G-A0 | now | **user** | review this PLAN §16 + the A1 prompt; approve to start A1 |
+| GA1 | after A1 | reviewer (free) | burger/menu behavior + a11y, logout flow intact, e2e green |
+| GA2 | after A2 | reviewer (free) | **security-critical**: ACL enforcement on every route, 404-never-403, owner-only management, migration correctness + dry-run evidence, full test suite |
+| GA3 | after A3 | **user** (manual) | phone: burger menu feel, Sharing dialog flow, save/revoke round-trip with a second account |
+| GA4 | after A4 | reviewer (free) + **user** | full e2e suite green, README walkthrough, device acceptance; optional `v0.4` git tag (user's call, as with v0.1.0) |
+
+Frontier review (user's call, cloud quota): only if GA2 surfaces an ACL or
+migration invariant local judgment can't settle. Nothing else warrants it.
+
+### 16.10 Risks & rollback
+
+| Risk | Mitigation | Rollback |
+| --- | --- | --- |
+| Live-DB migration breaks / hits the SQLITE_READONLY quirk (§15.3, hit twice before) | transactional DDL → atomic rollback, retry-safe; A2 dry-run on a byte-copy before any production start; one-uid rule; **back up `data/notesy.db` before first v0.4 start** | restore the backup; `git revert` A2. NOTE: v3 drops the `private` column → old code cannot run on a migrated DB; backup restore is mandatory for a code rollback |
+| Accidental mass-revoke (empty checklist saved) | dialog never opens when the user fetch fails (P-A7); unchanged-set saves are no-ops; full-replace is one explicit Save | re-grant via the dialog (minutes) |
+| Stale `currentDoc` (remote delete while dialog open) | Save fails 404 → error row; next resync clears state | none needed — self-healing |
+| Old offline outbox entries carrying `private` PATCH bodies | server 400 "nothing to update" → outbox drops with a notice; no crash (§16.3) | none needed — self-healing |
+| SSE filter cost (getDoc now 2 queries per event per subscriber) | household scale — negligible; measure before optimizing (same discipline as §14.1) | denormalize access into the event filter later if ever needed |
+| main.ts growth (~200 lines for menu+dialog) | self-contained sections, DOM contract documented; one commit = one revert | `git revert` A1/A3 |
+
+Rollback discipline unchanged: one commit per batch → `git revert <batch>`;
+DB rollback additionally requires the pre-upgrade backup (above).
+
+### 16.11 Provisional decisions needing review
+
+| # | Decision | Status / what could break it |
+| --- | --- | --- |
+| P-A1 | Migration keeps existing shared docs shared (grant to all non-owner users); private docs stay private | PROVISIONAL — the user-review question: confirm the household wants existing "everyone" docs to stay "everyone" (alternative: make them all private and re-grant manually). One-line change in the migration backfill either way. |
+| P-A2 | Grantees may delete the doc (RW includes delete; consistent with the 2026-12-20 shared-doc rule) | PROVISIONAL — alternative: delete owner-only (server: 403/404 for grantees; small test change). |
+| P-A3 | "Sharing" as the menu item + dialog title (user offered "Set Access") | PROVISIONAL — naming taste; two strings if renamed. |
+| P-A4 | Only the owner manages access; grantees never see the Sharing item (server 403 as backstop) | PROVISIONAL — alternative: grantees may re-share (rejected: household simplicity, and it would need a second-level ACL discussion). |
+| P-A5 | Access changes do not bump `docs.updated_at` (no list-jump) | PROVISIONAL (low risk) — one line to flip if the user wants access edits to resurface docs. |
+| P-A6 | `PUT /api/docs/:id/access` + outbox method-union widening (vs reusing PATCH) | PROVISIONAL (low risk) — full-replace semantics; the widening is two type positions, flush is generic. |
+| P-A7 | Dialog refuses to open when the user list fails (anti mass-revoke); unchanged-set save is a silent no-op | PROVISIONAL (low risk, protective). |
+| P-A8 | 🔒 badge iff `accessCount === 0`; no "shared with N" hint on cards | PROVISIONAL (low risk, visual taste). |
+| P-A9 | Burger icon = inline-SVG three lines (☰-style), not the text glyph | PROVISIONAL (low risk, rendering consistency). |

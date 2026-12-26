@@ -1,6 +1,6 @@
 # Notesy
 
-Simple, self-hosted notes + checklists with real-time sync across devices.
+Simple, self-hosted notes, checklists + tables with real-time sync across devices.
 PWA-installable on Android without an app store. Dark UI. Node + TypeScript,
 SQLite storage — the whole app state is one database file.
 
@@ -25,6 +25,22 @@ model — there is no signup endpoint): create more with `npm run add-user --
 
 For development: `npm run dev` (watch mode). The gate that combines
 typecheck + build + tests: `npm run check` (must exit 0).
+
+## Tables (v0.3)
+
+Documents aren't just notes and checklists — they can be **tables**: a set
+of columns (1–50, your titles) and rows.
+
+- Create with **+ Table**: pick the column count and titles up front.
+- Cells hold plain text; a whole-cell `http(s)://` URL renders as an
+  underlined link that opens in a new tab.
+- Columns whose values are mostly numeric get an automatic **Sum** row
+  (float noise rounded; empty/text cells are ignored, never summed).
+- Columns: rename by clicking the title, reorder with ‹ ›, delete with ✕
+  (the last column can't be deleted; destructive actions confirm).
+- On phones (≤640 px wide) tables with more than 3 columns switch to
+  stacked **cards** — one card per row, each field labelled.
+- Works offline like the rest: mutations queue and replay in order.
 
 ## Running with Docker
 
@@ -92,6 +108,12 @@ secret. Stop the server, copy the directory somewhere safe, and copy it back
 to restore. (If the secret is lost it regenerates on next start, which just
 logs everyone out.)
 
+**Before upgrading to v0.3:** back up `data/` first. The v0.3 release
+migrates the database (the docs table is rebuilt so `kind='table'` is
+allowed). The migration is transactional — a failure rolls back completely —
+and covered by tests plus a dry-run against a copy of a live database, but
+a backup turns any worst case into a non-event.
+
 ## Configuration
 
 Copy `.env.example` to `.env` (gitignored) to override defaults:
@@ -111,6 +133,8 @@ Copy `.env.example` to `.env` (gitignored) to override defaults:
 | `npm run dev` | tsc watch + server watch |
 | `npm start` | run compiled server (build first) |
 | `npm test` | run compiled tests in `dist/test/` |
+| `npm run e2e` | build + Playwright e2e suite (table feature; starts its own scratch server on :3799, fresh DB per run) |
+| `npm run e2e:install` | one-time Playwright Chromium download (needed before the first `npm run e2e`) |
 | `npm run add-user -- <name>` | create account / `--reset-password` |
 | `npm run list-users` | list accounts (username + created date) |
 | `npm run delete-user -- <name>` | delete account and their documents |
@@ -141,6 +165,7 @@ scripts/      dev loop + deterministic PNG icon generator
 Dockerfile    multi-stage image build (see "Running with Docker")
 compose.yaml  stack definition: ./data bind-mount, loopback :3717
 test/         node:test API contract tests
+e2e/          Playwright specs — table feature only (npm run e2e)
 data/         SQLite DB + secret (gitignored)
 ```
 

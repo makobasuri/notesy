@@ -52,7 +52,8 @@ the v0.2 gate cycle unless the user wants it separately.
 
 ## v0.3 — Table documents + Playwright e2e (planned 2026-12-25)
 
-**Status: planned (PLAN.md §15), T0 scaffold committed + verified.** New doc
+**Status: T1–T3 implemented (PLAN.md §15); gate GT3 (reviewer + user) is
+what's left.** New doc
 kind `table`: column create/rename/reorder/delete, rows, URL cells →
 underlined links, auto-sums for numeric columns, mobile card layout (>3
 cols ≤ 640 px), Playwright e2e for this feature only. Batches T1 (server +
@@ -67,9 +68,14 @@ transactional → atomic/retry-safe); routes = 1 existing extension + 8 new,
 1:1 with requested ops. Permissions (twice-hit SQLITE_READONLY quirk)
 hardened in §15.3: dry-run on a byte-copy of the live DB is a T1 acceptance
 criterion; one-uid-per-start-cycle rule. T1 got the user go 2026-12-25 and
-is **implemented** (section below); the GT1 reviewer gate is pending. T2
-(client UI) got the user go the same day ("continue with T2") and is
-**implemented** (section below); GT2 (user manual) is the next gate.
+is **implemented** (section below); **GT1 signed off 2026-12-26** (user:
+"already reviewed"). T2 (client UI) got the user go the same day
+("continue with T2") and is **implemented** (section below); **GT2 user
+verdict 2026-12-26: "its fine"** — user looked at it directly; CSS tweaks
+deferred to the user. T3 (e2e specs + docs wrap-up) is **implemented
+2026-12-26** (section below): `npm run e2e` 9/9 twice consecutively,
+`npm run check` 58/58. **GT3 (reviewer + user acceptance on device) is the
+remaining gate.**
 T0 scaffold (this commit): `src/shared/types.ts` table types (complete
 contract), additive `table_columns/rows/cells` schema + `DocSummary.rowCount`
 in `db.ts`, and the verified Playwright harness (`playwright.config.ts`,
@@ -82,7 +88,8 @@ browser CDNs are proxy-blocked here; Chromium placed manually into
 
 ## T1 — table server model + API + migration (v0.3, PLAN §15.7)
 
-**Status: implemented 2026-12-25; gate GT1 pending (reviewer).**
+**Status: implemented 2026-12-25; gate GT1 signed off 2026-12-26 (user:
+"already reviewed").**
 
 Per PLAN §15.4 (1 existing route extension + 8 new) and §15.3 (migration):
 
@@ -145,8 +152,9 @@ Verify: `npm run check` exit 0 — 58/58 tests (38 existing + 20 new).
 
 ## T2 — table client UI (v0.3, PLAN §15.7)
 
-**Status: implemented 2026-12-25; gate GT2 pending (user manual).** User go
-for T2 while GT1's reviewer sign-off is still open (user instruction
+**Status: implemented 2026-12-25; gate GT2 user verdict passed 2026-12-26
+("its fine" — user looked at it; CSS tweaks deferred to the user).** User go
+for T2 while GT1's reviewer sign-off was still open (user instruction
 "continue with T2").
 
 Per PLAN §15.5/§15.2 — all table UI in `src/client/main.ts` (checklistView
@@ -217,6 +225,62 @@ verified), row delete (confirm), card mode at 390 px (is-cards, labels,
 ‹ ›, card edit, sums card), ≤3 cols stays table at 390 px, offline queue
 (row + column entries in the outbox, correct method/path/body) → replay →
 resync shows the truth.
+
+## T3 — e2e table specs + docs wrap-up (v0.3, PLAN §15.7)
+
+**Status: implemented 2026-12-26; gate GT3 pending (reviewer + user).**
+
+- `e2e/helpers.ts` — the shared gestures (login, createTable via the setup
+  dialog, addRow, setCell, confirmDelete), wired to the §15.5 DOM contract;
+  the specs keep the assertions (expect auto-retries, no sleeps anywhere).
+- `e2e/table.spec.ts` — the 8 scenarios of the T3 acceptance row, in order:
+  (1) setup dialog mechanics (default 3 titles, count sync preserves typed
+  titles, Cancel) → create with N titled columns + empty state; (2) column
+  rename (Enter commits, Escape cancels), add, delete via confirm (message
+  verified), last-column ✕ disabled; (3) reorder › persists across reload +
+  edge buttons disabled; (4) rows + cell edits persist across reload;
+  (5) URL cell → `a.cell-link` (href/target/rel + computed
+  `text-decoration-line: underline` read via `evaluate` — Playwright has no
+  computed-style matcher), non-http(s) scheme stays plain text; (6) sums:
+  strict-majority [1,2,abc] → 3, all-text column → empty total cell, float
+  noise 1+2+0.1 → "3.1", no qualifying column → no tfoot at all; (7) 390 px:
+  4 cols → `.is-cards` (cards visible, scroll hidden), desktop → table,
+  3 cols never card; (8) row delete: Cancel keeps, Delete removes (confirm
+  message verified). Scoping note: both layouts are always in the DOM —
+  selectors are scoped per layout (`th.table-col …` vs `.table-card …`) and
+  real rows use `[data-row-id]` (temp rows carry `[data-temp-id]`).
+- `e2e/smoke.spec.ts` — behaviour unchanged; its inline login moved to the
+  helper (single source of truth).
+
+**Two app fixes the specs found (B8-class stray-resync race, both in
+`src/client/main.ts`).** Symptom: an inline edit (cell or column title)
+could be killed mid-gesture — the input detached between fill and press.
+Cause: the server publishes a create's `doc.upsert` *before* the 201; the
+client (still on the list view) processes the echo and schedules
+`resync()`; the 120 ms-debounced `render()` then fires *after* the
+navigation and rebuilds the fresh view under an edit that just opened. The
+`isEditingDocFields` guard ran only at event time — stale by render time.
+Fixes:
+
+1. `resync` re-checks `isEditingDocFields()` **at render time** (the actual
+   fix; the blur catch-up via `scheduleResyncAfterEdit` is unchanged). This
+   protects every edit type — notes/checklists included.
+2. `createTableDoc` marks the created doc (`markOwnMutation`) before
+   navigating — B8/D6 echo suppression for the create path (it was missing).
+   The note/checklist create path still lacks the mark; with fix 1 that is
+   harmless (a stray rebuild can no longer eat an edit) — noted for
+   consistency, deliberately not changed (outside table scope).
+
+**Docs wrap-up:** README — "Tables (v0.3)" feature section, `npm run e2e` /
+`e2e:install` in Scripts, the pre-v0.3 migration backup note (Backup
+section), `e2e/` in Layout. HANDOFF — gate verdicts recorded (GT1 signed
+off, GT2 user verdict), this section.
+
+**Verified 2026-12-26:** `npm run e2e` 9/9 (smoke + 8 table specs) — twice
+consecutively, ~10 s per run; `npm run check` 58/58, fail 0. Suite note:
+`reuseExistingServer` means a stale manual server on :3799 would be reused
+with leftover docs — Playwright manages its own scratch server (fresh DB per
+start); kill strays by port PID before a run.
 
 ## B7 — perf diagnosis (v0.2, PLAN §14.1)
 

@@ -381,6 +381,12 @@ const createTableDoc = (columns: string[]): void => {
   void api
     .createDoc(body)
     .then((doc) => {
+      // B8/D6 echo suppression — found by the T3 e2e specs: without the
+      // mark, the create's doc.upsert echo schedules a resync that fires
+      // (debounced 120 ms) AFTER the navigation, rebuilding the fresh view
+      // under an edit that just opened. Marking here kills the echo; an
+      // echo that lands before this .then only resyncs the list (harmless).
+      markOwnMutation(`doc:${doc.id}`);
       location.hash = `#/doc/${doc.id}`;
     })
     .catch((err) => reportError('Create', err));
@@ -1744,8 +1750,16 @@ const renderConn = (): void => {
   connEl.className = connState === 'off' ? 'conn' : `conn conn-${connState}`;
 };
 
-/** Coalesce bursts of server events into one refetch of the current view. */
-const resync = debounce(() => void render(), 120);
+/** Coalesce bursts of server events into one refetch of the current view.
+ *  B8 guard at RENDER time, not just at event time: the 120 ms debounce can
+ *  fire after an edit opened (the event arrived earlier — e.g. a create's
+ *  echo lands before the 201), and a rebuild under an open editor eats the
+ *  in-progress gesture (found by the T3 e2e specs: cell/title edits died
+ *  mid-fill). Doc-field blurs catch up via scheduleResyncAfterEdit. */
+const resync = debounce(() => {
+  if (isEditingDocFields()) return;
+  void render();
+}, 120);
 
 /** Connect (or reconnect) the SSE stream; called on login/boot only. */
 const startEvents = (): void => {

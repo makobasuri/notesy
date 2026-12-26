@@ -1,7 +1,7 @@
 /**
  * E2E smoke test — the worked example for future specs (PLAN §15.6).
  *
- * Pattern to copy for the table specs (e2e/table.spec.ts, batch T3):
+ * Pattern to copy for new specs:
  *  - every spec starts fresh: the scratch server reseeds per run, and each
  *    spec should create its own docs (no shared fixtures between specs),
  *  - drive the UI the way a user does (clicks, fills, keyboard) — selectors
@@ -10,16 +10,16 @@
  *  - assert on visible state after actions (Playwright's expect auto-retries;
  *    never sleep),
  *  - reload at the end of mutation specs to prove persistence.
+ *
+ * Shared gestures (login, table creation, cell editing, …) live in
+ * e2e/helpers.ts — e2e/table.spec.ts (v0.3, batch T3) is the worked example
+ * at scale.
  */
 import { test, expect } from './fixtures.js';
+import { login } from './helpers.js';
 
 test('seeded user logs in and creates a note end-to-end', async ({ page }) => {
-  await page.goto('/');
-
-  // Login screen (aria-labels from main.ts's loginView).
-  await page.getByLabel('Username').fill('e2e');
-  await page.getByLabel('Password').fill('e2e-password');
-  await page.getByRole('button', { name: 'Log in' }).click();
+  await login(page);
 
   // App shell: the doc-list toolbar.
   await expect(page.getByRole('button', { name: '+ Note' })).toBeVisible();

@@ -137,8 +137,11 @@ html, body {
     .user-area > .btn { margin-left: 12px; }
 }
 
-/* burger menu (v0.4 A1, PLAN §16.6) — ghost-styled 44px trigger + a panel
-   built fresh on open; no animation (decided in §16.6) */
+/* burger menu (v0.4 A1, PLAN §16.6 + user revision 2026-12-26): the menu
+   lives in the DOM from renderUserArea on — `.user-area.is-open` slides/fades
+   it in and morphs the burger into an X. CSS transitions only, no JS
+   animation; the motion is gated on prefers-reduced-motion like the other
+   dialogs. */
 .btn-burger {
   background: transparent;
   border-color: transparent;
@@ -150,6 +153,12 @@ html, body {
 }
 .btn-burger:hover { color: var(--accent); }
 .burger-icon { display: block; }
+/* fill-box + center origin: each line rotates around its own middle as it
+   translates to the icon's centre (top/bottom lines form the X) */
+.burger-line {
+  transform-box: fill-box;
+  transform-origin: center;
+}
 .burger-menu {
   position: absolute;
   top: calc(100% + 8px);
@@ -164,6 +173,36 @@ html, body {
   box-shadow: 0 4px 16px rgb(0 0 0 / 0.4);
   /* above page content; dialogs use showModal() → top layer, so 40 is safe */
   z-index: 40;
+  /* closed: parked 8px up, faded out, visibility:hidden (takes the items out
+     of the tab order). The visibility flip is DELAYED past the fade-out when
+     closing, and instant when opening — a visibility transition would report
+     hidden at progress 0 and swallow the open focus. */
+  opacity: 0;
+  transform: translateY(-8px);
+  visibility: hidden;
+}
+.user-area.is-open .burger-menu {
+  opacity: 1;
+  transform: translateY(0);
+  visibility: visible;
+}
+/* burger → X morph (user revision 2026-12-26): the outer lines translate to
+   the centre and cross; the middle line fades */
+.user-area.is-open .burger-line-top { transform: translateY(6px) rotate(45deg); }
+.user-area.is-open .burger-line-mid { opacity: 0; }
+.user-area.is-open .burger-line-bot { transform: translateY(-6px) rotate(-45deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .burger-menu {
+    transition: opacity 150ms ease-in-out, transform 150ms ease-in-out,
+      visibility 0s linear 150ms;
+  }
+  .user-area.is-open .burger-menu {
+    transition: opacity 150ms ease-in-out, transform 150ms ease-in-out,
+      visibility 0s linear 0s;
+  }
+  .burger-line {
+    transition: transform 150ms ease-in-out, opacity 150ms ease-in-out;
+  }
 }
 .menu-item {
   font: inherit;

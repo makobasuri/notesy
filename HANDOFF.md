@@ -653,6 +653,28 @@ burger menu:
 Verify: `npm run check` green; `npm run e2e` green (smoke + table specs don't
 touch the topbar — verified); manual phone-width protocol per the A1 prompt.
 
+**Revision (user, 2026-12-26 — after the first go):** the first version was
+"very lacking". Reworked per the user's direction, superseding §16.6's
+"built fresh on every click / no animation" wording:
+
+- The menu **stays in the DOM** (created by `renderUserArea`); opening/closing
+  toggles `.is-open` on `.user-area` — no node creation/removal.
+- The burger **morphs into an X** when open (three SVG lines; the outer two
+  translate to the centre and cross, the middle fades — `transform-box:
+  fill-box` + per-line transforms in CSS). Clicking the burger again (now the
+  X) closes it; Escape / outside click still close.
+- The menu **slides in/out while fading** (150 ms ease-in-out CSS transitions
+  on opacity/transform; parked 8px up when closed). The closed state is
+  `visibility: hidden` (items leave the tab order); the visibility flip is
+  instant on open and delayed past the fade-out on close — a visibility
+  *transition* would report hidden at progress 0 and swallow the open focus.
+  Motion is gated on `prefers-reduced-motion: no-preference`, the codebase's
+  dialog convention. Open focus lands on the first item via one rAF + a
+  forced style flush (same tick-0 style staleness makes a bare `focus()` a
+  silent no-op).
+- Logout flow still runs verbatim (`runLogout`); document listeners are added
+  on open and removed on close, as before.
+
 ## Read first
 
 1. `PLAN.md` — architecture, API contract, batch plan, decision status (§13).

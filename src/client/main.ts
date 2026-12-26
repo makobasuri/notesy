@@ -1847,7 +1847,9 @@ const profileIcon = (): SVGElement => {
 };
 
 /** Burger icon (v0.4 A1, PLAN §16.6 / P-A9): three lines as inline SVG —
- *  the ☰ text glyph renders inconsistently across phones. */
+ *  the ☰ text glyph renders inconsistently across phones. The top/bottom
+ *  lines morph into an X when the menu opens (user revision 2026-12-26;
+ *  the transforms live in styles.css, keyed off .user-area.is-open). */
 const burgerIcon = (): SVGElement => {
   const svg = svgEl('svg', {
     class: 'burger-icon',
@@ -1857,73 +1859,93 @@ const burgerIcon = (): SVGElement => {
     'aria-hidden': 'true',
     focusable: 'false',
   });
-  svg.append(
+  const line = (cls: string, d: string): SVGElement =>
     svgEl('path', {
-      d: 'M4 6h16M4 12h16M4 18h16',
+      class: cls,
+      d,
       fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round',
-    }),
+    });
+  svg.append(
+    line('burger-line burger-line-top', 'M4 6h16'),
+    line('burger-line burger-line-mid', 'M4 12h16'),
+    line('burger-line burger-line-bot', 'M4 18h16'),
   );
   return svg;
 };
 
 /**
- * The topbar menu (v0.4 A1, PLAN §16.6) — built fresh on every burger click,
- * appended inside .user-area (position: relative), closed on item click /
- * Escape / outside click; focus goes to the first item on open and back to
- * the burger on close. A3 prepends the "Sharing" item.
+ * Burger menu open/close (v0.4 A1, user revision 2026-12-26): the menu lives
+ * in the DOM from renderUserArea on — `.is-open` on .user-area drives the
+ * slide/fade and the burger→X morph (CSS transitions, no JS animation). The
+ * burger toggles it (clicking the X closes); Escape and an outside click
+ * also close. The document listeners exist only while open. Focus goes to
+ * the first item on open and back to the burger on close.
  */
-const openBurgerMenu = (burger: HTMLButtonElement): void => {
-  const runAction = (action: 'logout'): void => {
-    void api
-      .logout()
-      .then(() => {
-        currentUser = null;
-        eventStream?.close();
-        eventStream = null;
-        pendingAdds.clear();
-        pendingTableRows.clear(); // v0.3
-        // Clear the SW's cached API data so the next user on a shared device
-        // is not served the previous user's data offline (best-effort).
-        void navigator.serviceWorker?.ready
-          .then((reg) => reg.active?.postMessage({ type: 'logout' }))
-          .catch(() => {});
-        connState = 'off';
-        renderConn();
-        renderUserArea();
-        location.hash = '#/';
-        void render();
-      })
-      .catch((err) => reportError('Log out', err));
-  };
-  const menu = element('div', { class: 'burger-menu', role: 'menu' });
-  const item = (action: 'logout', label: string): HTMLElement => {
-    const el = element('button', {
-      class: 'menu-item', role: 'menuitem', type: 'button', 'data-action': action,
-    }, label);
-    el.addEventListener('click', () => { close(); runAction(action); });
-    return el;
-  };
-  const close = (): void => {
-    document.removeEventListener('click', onOutside, true);
-    document.removeEventListener('keydown', onKey, true);
-    menu.remove();
-    burger.setAttribute('aria-expanded', 'false');
-    burger.focus();
-  };
-  const onOutside = (ev: MouseEvent): void => {
-    if (!menu.contains(ev.target as Node) && ev.target !== burger) close();
-  };
-  const onKey = (ev: KeyboardEvent): void => { if (ev.key === 'Escape') close(); };
-  menu.append(item('logout', 'Log out')); // A3: the sharing item goes first
-  userArea.append(menu);
-  burger.setAttribute('aria-expanded', 'true');
-  document.addEventListener('click', onOutside, true);
-  document.addEventListener('keydown', onKey, true);
-  menu.querySelector<HTMLElement>('.menu-item')?.focus();
+const setMenuOpen = (open: boolean): void => {
+  userArea.classList.toggle('is-open', open);
+  userArea.querySelector('.btn-burger')?.setAttribute('aria-expanded', String(open));
+  if (open) {
+    document.addEventListener('click', onMenuOutsideClick);
+    document.addEventListener('keydown', onMenuKeydown);
+    // The menu became visible via .is-open in this same tick — wait one
+    // frame, force the style recalc (a getComputedStyle read flushes it),
+    // then move focus in: focus() on an element the browser still considers
+    // visibility:hidden is a silent no-op.
+    requestAnimationFrame(() => {
+      if (!userArea.classList.contains('is-open')) return;
+      const menu = userArea.querySelector<HTMLElement>('.burger-menu');
+      if (menu) void getComputedStyle(menu).visibility;
+      userArea.querySelector<HTMLElement>('.menu-item')?.focus();
+    });
+  } else {
+    document.removeEventListener('click', onMenuOutsideClick);
+    document.removeEventListener('keydown', onMenuKeydown);
+    userArea.querySelector<HTMLElement>('.btn-burger')?.focus();
+  }
+};
+
+const onMenuOutsideClick = (ev: MouseEvent): void => {
+  const target = ev.target as Node;
+  const menu = userArea.querySelector('.burger-menu');
+  const burger = userArea.querySelector('.btn-burger');
+  // Clicks inside the burger belong to the toggle handler (the click target
+  // can be the icon SVG, not the button itself); clicks inside the menu are
+  // the items' business.
+  if (menu?.contains(target) || (burger && burger.contains(target))) return;
+  setMenuOpen(false);
+};
+
+const onMenuKeydown = (ev: KeyboardEvent): void => {
+  if (ev.key === 'Escape') setMenuOpen(false);
+};
+
+/** The logout flow (B2), moved verbatim into the burger menu (A1). */
+const runLogout = (): void => {
+  void api
+    .logout()
+    .then(() => {
+      currentUser = null;
+      eventStream?.close();
+      eventStream = null;
+      pendingAdds.clear();
+      pendingTableRows.clear(); // v0.3
+      // Clear the SW's cached API data so the next user on a shared device
+      // is not served the previous user's data offline (best-effort).
+      void navigator.serviceWorker?.ready
+        .then((reg) => reg.active?.postMessage({ type: 'logout' }))
+        .catch(() => {});
+      connState = 'off';
+      renderConn();
+      renderUserArea();
+      location.hash = '#/';
+      void render();
+    })
+    .catch((err) => reportError('Log out', err));
 };
 
 const renderUserArea = (): void => {
   userArea.replaceChildren();
+  userArea.classList.remove('is-open');
   if (!currentUser) return;
   const burger = element(
     'button',
@@ -1936,10 +1958,26 @@ const renderUserArea = (): void => {
     },
     burgerIcon(),
   );
-  burger.addEventListener('click', () => openBurgerMenu(burger));
+  burger.addEventListener('click', () =>
+    setMenuOpen(!userArea.classList.contains('is-open')),
+  );
+  const logoutItem = element(
+    'button',
+    {
+      class: 'menu-item', role: 'menuitem', type: 'button', 'data-action': 'logout',
+    },
+    'Log out',
+  );
+  logoutItem.addEventListener('click', () => {
+    setMenuOpen(false);
+    runLogout();
+  });
+  // A3: the sharing item goes first.
+  const menu = element('div', { class: 'burger-menu', role: 'menu' }, logoutItem);
   userArea.append(
     element('span', { class: 'user-name' }, profileIcon(), currentUser.username),
     burger,
+    menu,
   );
 };
 

@@ -675,6 +675,87 @@ touch the topbar — verified); manual phone-width protocol per the A1 prompt.
 - Logout flow still runs verbatim (`runLogout`); document listeners are added
   on open and removed on close, as before.
 
+## v0.4 A2 — Access model: ACL + migration + API (PLAN §16.2–§16.5, §16.8)
+
+**Status: implemented 2026-12-26; gate GA2 pending (reviewer — security-critical).**
+User go: "proceed to A2" (2026-12-26).
+
+Per PLAN §16.8 row A2 — the `private` column is replaced by the `doc_access`
+ACL ("private" = zero grants; RW is one notion; management is owner-only):
+
+- `src/shared/types.ts` (§16.5 exact) — `Doc.private` → `Doc.accessUserIds:
+  string[]`; `DocSummary.private` → `DocSummary.accessCount: number`;
+  `CreateDocBody`/`UpdateDocBody` drop `private`; new `SetAccessBody`.
+- `src/server/db.ts` (§16.4) — `doc_access(doc_id, user_id, created_at)` +
+  `idx_doc_access_user` in `SCHEMA_SQL` (docs baseline stays v1 shape; fresh
+  DBs run the chain). **`migrateV2ToV3`**: backfill while `private` still
+  exists (shared docs → grant for every non-owner user, P-A1), then the docs
+  rebuild without `private` (FKs-OFF-around-transaction, same pattern as
+  V1ToV2; transactional DDL → SQLITE_READONLY-safe, §15.3); `openDb` runs
+  V1ToV2 then V2ToV3 — fresh DBs land on v3. `getDoc` now carries
+  `accessUserIds` (grantees, owner excluded, sorted by username);
+  `LIST_DOCS_SQL` is ACL-aware (`owner OR EXISTS grant`) + `access_count`;
+  `createDoc`/`DocPatch`/`updateDoc` drop `private`; new `setDocAccess`
+  (transactional delete-then-insert; does NOT bump `docs.updated_at`, P-A5);
+  `deleteUser` unchanged — the FK cascades grants (§16.2.6, pinned by test).
+- `src/server/auth.ts` — `canAccessDoc`: owner OR grantee (§16.2.2).
+- `src/server/app.ts` (§16.3) — **GET /api/users** (session-gated;
+  `{id, username}` only, ordered); **PUT /api/docs/:id/access** (404
+  inaccessible — never 403; 403 non-owner `only the owner can change access`;
+  validation: array of strings ≤ `MAX_ACCESS_USERS` (50), duplicates deduped,
+  unknown id → 400, owner in list → 400 `the owner always has access`;
+  publishes `doc.upsert`; no `updated_at` bump); POST /api/docs + PATCH
+  /api/docs/:id drop `private` (a stale queued body carrying it hits the 400
+  "nothing to update" path → outbox drops it with a notice, §16.10).
+- `src/client/main.ts` — `privateToggle` + its docView usage **deleted**;
+  `docCard` 🔒 iff `accessCount === 0` (title "Private — only you", P-A8).
+  The dead `.private-toggle` CSS rules were left in place (styles.css is not
+  in the A2 file list — cleanup candidate for A5).
+- `public/sw.js` — CACHE `notesy-shell-v7`.
+
+**Tests (§16.7):** new `test/migration.test.ts` (2) — hand-built v2 fixture:
+version 3, `private` column gone, docs/items/table content intact, backfill
+exact (private → 0 grants; shared → every non-owner), idempotent reopen,
+fresh `:memory:` lands on v3 with `doc_access` + a create→grant→access cycle.
+`test/auth.test.ts` — the private-doc section rewritten: private-on-creation
+404s (read/write/delete/items), grant flow (PUT → RW → revoke → 404; P-A5
+updatedAt check), endpoint validation (404-vs-403 order, grantee 403, unknown
+id, owner-in-list, non-array, >50, dedupe), grantees MAY delete (P-A2) +
+grants cascade with the doc, GET /api/users (401 / shape / ordering / no
+password material), list ACL + accessCount, `store.deleteUser` cascade.
+`test/api.test.ts` + `test/table.test.ts` — `private` option dropped from the
+create helpers; inaccessibility tests create ungranted (the new default); the
+v1 migration test now asserts the chain lands on v3. `test/sse.test.ts` —
+"shared by default" rework: ungranted events stay owner-only; an explicit
+grant opens bob's stream; revocation closes it again (grant-flow filtering
+pinned).
+
+**Dry-run (§15.3 acceptance, done 2026-12-26):** the live `data/notesy.db`
+trio was byte-copied to `/tmp/opencode/a2-dryrun/` (the live file was never
+opened — one-uid rule). Pre-image: genuinely v2 (schema_version=2, 1 user,
+3 docs — 1 private + 2 shared, 4 items, 0 FK violations). Post-migration:
+schema_version=3, `private` column gone, docs/items/users identical to the
+pre-image, per-doc backfill asserted (the live DB has a single user — its
+owner — so both shared docs correctly end with zero grants; the two-user
+backfill case is pinned by the migration.test.ts fixture), 0 FK violations,
+idempotent reopen (no duplicate grants). Scratch removed; live DB untouched
+(md5 `cb58564aece99edfa7fa2faaaad585b3` before and after, no `-wal`/`-shm`
+created by the run).
+
+**Manual curl flow (§16.8 acceptance, 2026-12-26, scratch server on :3801 +
+throwaway secret):** create → `accessUserIds: []` → grant bob → bob GET 200 +
+PATCH 200 (edit landed) + bob PUT access → 403 `only the owner can change
+access` → revoke → bob GET 404. All as specified.
+
+Verify: `npm run check` exit 0 — **63/63** tests (58 existing, 3 rewritten
+net-new in auth, 2 new migration); `npm run e2e` exit 0 — 9/9.
+
+**Deployment note:** back up `data/notesy.db` before the first v0.4 server
+start — the v2→v3 rebuild drops the `private` column, so **old code cannot
+run on a migrated DB**; a code rollback requires restoring that backup
+(§16.10). The live DB migrates automatically (v2→v3) on that first start;
+the dry-run above is the evidence it is safe.
+
 ## Read first
 
 1. `PLAN.md` — architecture, API contract, batch plan, decision status (§13).

@@ -66,12 +66,13 @@ const tableFixture = (): TableFixture => {
   return { db: tdb, app: tapp, events, cookie };
 };
 
-/** Creates a table doc with the given column titles; returns its id. */
+/** Creates a table doc with the given column titles; returns its id.
+ *  v0.4 §16.7 rule: docs start private (no grants) — a test that needs
+ *  cross-user access grants it explicitly via PUT /api/docs/:id/access. */
 const createTable = async (
   fixture: TableFixture,
   cookie: string,
   titles: string[],
-  options: { private?: boolean } = {},
 ): Promise<string> => {
   const res = await fixture.app.request('/api/docs', {
     method: 'POST',
@@ -79,7 +80,6 @@ const createTable = async (
     body: JSON.stringify({
       kind: 'table',
       title: 'Groceries',
-      private: options.private ?? false,
       columns: titles,
     }),
   });
@@ -217,7 +217,7 @@ test('GET table: wrong kind 400, missing 404, private non-owner 404', async () =
     assert.equal((await getTable(fixture, alice, 'nope')).status, 404);
 
     // private table to a non-owner → 404, never 403 (§5.3)
-    const privateDocId = await createTable(fixture, alice, ['A'], { private: true });
+    const privateDocId = await createTable(fixture, alice, ['A']);
     assert.equal((await getTable(fixture, bob, privateDocId)).status, 404);
     assert.equal((await getTable(fixture, alice, privateDocId)).status, 200);
   } finally {
@@ -278,7 +278,7 @@ test('POST columns: wrong kind 400, missing/private 404', async () => {
     const note = (await body(noteRes)) as { id: string };
     assert.equal(await post(note.id, alice), 400);
     assert.equal(await post('nope', alice), 404);
-    const privateDocId = await createTable(fixture, alice, ['A'], { private: true });
+    const privateDocId = await createTable(fixture, alice, ['A']);
     assert.equal(await post(privateDocId, bob), 404);
   } finally {
     fixture.db.close();
@@ -326,7 +326,7 @@ test('PATCH column: rename trims, empty allowed; invalid → 400; inaccessible �
     );
     // missing column / private doc to non-owner → 404
     assert.equal((await patch('nope', { title: 'X' })).status, 404);
-    const privateDocId = await createTable(fixture, alice, ['P'], { private: true });
+    const privateDocId = await createTable(fixture, alice, ['P']);
     const privateColumn = ((await body(await getTable(fixture, alice, privateDocId))) as TableData)
       .columns[0];
     assert.equal((await patch(privateColumn.id, { title: 'X' }, bob)).status, 404);
@@ -384,7 +384,7 @@ test('DELETE column: removes column + cascades its cells; last column → 400', 
       404,
     );
     const bob = await fixture.cookie('bob');
-    const privateDocId = await createTable(fixture, alice, ['A', 'B'], { private: true });
+    const privateDocId = await createTable(fixture, alice, ['A', 'B']);
     const privateColumns = ((await body(await getTable(fixture, alice, privateDocId))) as TableData)
       .columns;
     assert.equal(
@@ -463,7 +463,7 @@ test('column reorder: another user cannot reorder a private table → 404', asyn
   try {
     const alice = await fixture.cookie('alice');
     const bob = await fixture.cookie('bob');
-    const docId = await createTable(fixture, alice, ['A', 'B'], { private: true });
+    const docId = await createTable(fixture, alice, ['A', 'B']);
     const { columns } = (await body(await getTable(fixture, alice, docId))) as TableData;
     const res = await fixture.app.request(`/api/docs/${docId}/table/columns/reorder`, {
       method: 'PATCH',
@@ -518,7 +518,7 @@ test('POST rows: wrong kind 400, missing/private 404', async () => {
     const note = (await body(noteRes)) as { id: string };
     assert.equal(await post(note.id, alice), 400);
     assert.equal(await post('nope', alice), 404);
-    const privateDocId = await createTable(fixture, alice, ['A'], { private: true });
+    const privateDocId = await createTable(fixture, alice, ['A']);
     assert.equal(await post(privateDocId, bob), 404);
   } finally {
     fixture.db.close();
@@ -610,7 +610,7 @@ test('PATCH cells: another user cannot write a private table → 404', async () 
   try {
     const alice = await fixture.cookie('alice');
     const bob = await fixture.cookie('bob');
-    const docId = await createTable(fixture, alice, ['A'], { private: true });
+    const docId = await createTable(fixture, alice, ['A']);
     const { columns } = (await body(await getTable(fixture, alice, docId))) as TableData;
     const row = await addRow(fixture, alice, docId);
     assert.equal((await setCells(fixture, bob, row.id, { [columns[0].id]: 'x' })).status, 404);
@@ -659,7 +659,7 @@ test('DELETE row: removes the row and cascades its cells', async () => {
       404,
     );
     const bob = await fixture.cookie('bob');
-    const privateDocId = await createTable(fixture, alice, ['A'], { private: true });
+    const privateDocId = await createTable(fixture, alice, ['A']);
     const privateRow = await addRow(fixture, alice, privateDocId);
     assert.equal(
       (
@@ -739,7 +739,7 @@ test('deleting a table doc cascades columns, rows and cells', async () => {
   }
 });
 
-// --- v1→v2 migration (PLAN §15.3) ---
+// --- migration chain v1→v3 (PLAN §15.3, §16.4) ---
 
 /**
  * Builds a true v1 fixture db (pre-v0.3 schema: docs.kind CHECK without
@@ -807,7 +807,7 @@ const seedV1Db = (path: string): { userId: string; noteId: string; listId: strin
   return { userId: 'u1', noteId: 'd-note', listId: 'd-list' };
 };
 
-test('migration v1→v2: v1 db survives openDb, keeps docs/items, accepts tables (§15.3)', () => {
+test('migration chain v1→v3: v1 db survives openDb, keeps docs/items, accepts tables (§15.3/§16.4)', () => {
   const dir = mkdtempSync(join(tmpdir(), 'notesy-t1-'));
   const path = join(dir, 'v1.db');
   try {
@@ -815,13 +815,13 @@ test('migration v1→v2: v1 db survives openDb, keeps docs/items, accepts tables
 
     const migrated = openDb(path);
     try {
-      // version stamped to 2
+      // version stamped to 3 (v0.4: openDb runs the full chain v1→v2→v3)
       const version = (
         migrated.raw
           .prepare("SELECT value FROM meta WHERE key = 'schema_version'")
           .get() as { value: string }
       ).value;
-      assert.equal(version, '2');
+      assert.equal(version, '3');
 
       // old docs intact (kinds, titles, contents). node:sqlite rows have a
       // null prototype — spread into plain objects for deepStrictEqual.
@@ -855,7 +855,7 @@ test('migration v1→v2: v1 db survives openDb, keeps docs/items, accepts tables
       migrated.close();
     }
 
-    // idempotent: reopening a v2 db is a no-op, everything survives
+    // idempotent: reopening a migrated db is a no-op, everything survives
     const reopened = openDb(path);
     try {
       const version = (
@@ -863,7 +863,7 @@ test('migration v1→v2: v1 db survives openDb, keeps docs/items, accepts tables
           .prepare("SELECT value FROM meta WHERE key = 'schema_version'")
           .get() as { value: string }
       ).value;
-      assert.equal(version, '2');
+      assert.equal(version, '3');
       const docCount = Number(
         (reopened.raw.prepare('SELECT COUNT(*) AS n FROM docs').get() as { n: number }).n,
       );

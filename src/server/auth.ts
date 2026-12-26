@@ -154,10 +154,18 @@ export const createLoginLockout = (
   };
 };
 
-// --- visibility rule (PLAN §5.3) ---
+// --- visibility rule (PLAN §5.3, revised by v0.4 §16.2) ---
 
-/** A doc is accessible iff it is shared or the viewer owns it. */
+/**
+ * A doc is accessible iff the viewer owns it OR carries a doc_access grant
+ * (v0.4 ACL: "private" = zero grants). RW is one notion (§16.2.2): grantees
+ * may read, edit, and delete — only access MANAGEMENT is owner-only (§16.2.3,
+ * enforced on the PUT /api/docs/:id/access route).
+ */
 export const canAccessDoc = (
   doc: Doc | null,
   userId: string | undefined,
-): doc is Doc => doc !== null && (doc.private === false || doc.ownerId === userId);
+): doc is Doc =>
+  doc !== null &&
+  userId !== undefined &&
+  (doc.ownerId === userId || doc.accessUserIds.includes(userId));

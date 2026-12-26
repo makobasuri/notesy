@@ -29,7 +29,6 @@ interface DocRow {
   title: string;
   content: string;
   owner_id: string;
-  private: number;
   created_at: number;
   updated_at: number;
 }
@@ -53,7 +52,7 @@ interface DocListRow {
   item_count: number;
   done_count: number;
   row_count: number;
-  private: number;
+  access_count: number;
 }
 
 /**
@@ -79,13 +78,13 @@ interface UserRow {
 const toKind = (value: string): DocKind =>
   value === 'checklist' ? 'checklist' : value === 'table' ? 'table' : 'note';
 
-const toDoc = (row: DocRow): Doc => ({
+const toDoc = (row: DocRow, accessUserIds: string[]): Doc => ({
   id: row.id,
   kind: toKind(row.kind),
   title: row.title,
   content: row.content,
   ownerId: row.owner_id,
-  private: row.private === 1,
+  accessUserIds,
   createdAt: Number(row.created_at),
   updatedAt: Number(row.updated_at),
 });
@@ -211,6 +210,15 @@ const SCHEMA_SQL = `
     value TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (row_id, column_id)
   );
+  -- v0.4 ACL (PLAN §16.4): a grant = one row; "private" = zero grants.
+  -- The user_id index keeps the delete-user FK cascade a lookup, not a scan.
+  CREATE TABLE IF NOT EXISTS doc_access (
+    doc_id TEXT NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (doc_id, user_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_doc_access_user ON doc_access(user_id);
 `;
 
 /**
@@ -273,13 +281,72 @@ const migrateV1ToV2 = (db: Db): void => {
     .run();
 };
 
+/**
+ * v2→v3 migration (v0.4 §16.4): the `private` column is replaced by the
+ * doc_access ACL. Backfill runs WHILE `private` still exists: shared docs
+ * (private = 0) get a grant for every user except the owner — today's
+ * "visible to everyone" is preserved (P-A1); private docs stay private
+ * (zero grants). Then `docs` is rebuilt without `private` (standard SQLite
+ * §4.4 procedure). Same FKs-OFF-around-the-transaction pattern as V1ToV2:
+ * with FKs ON, `DROP TABLE docs` cascade-deletes items AND doc_access (the
+ * probed 2026-12-25 lesson). DDL is transactional — a mid-way failure
+ * (SQLITE_READONLY, §15.3) rolls the whole thing back, retry-safe. NOT
+ * backward-compatible: old code cannot run on a migrated DB (§16.10 —
+ * restore the pre-upgrade backup for a code rollback).
+ */
+const DOCS_V3_REBUILD_SQL = `
+  CREATE TABLE docs_v3 (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL REFERENCES users(id),
+    kind TEXT NOT NULL CHECK (kind IN ('note', 'checklist', 'table')),
+    title TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  INSERT INTO docs_v3 (id, owner_id, kind, title, content, created_at, updated_at)
+    SELECT id, owner_id, kind, title, content, created_at, updated_at FROM docs;
+  DROP TABLE docs;
+  ALTER TABLE docs_v3 RENAME TO docs;
+`;
+
+const migrateV2ToV3 = (db: Db): void => {
+  if (schemaVersion(db) >= 3) return;
+  db.raw.exec('PRAGMA foreign_keys = OFF');
+  db.raw.exec('BEGIN');
+  try {
+    db.raw
+      .prepare(
+        `INSERT INTO doc_access (doc_id, user_id, created_at)
+         SELECT d.id, u.id, ? FROM docs d CROSS JOIN users u
+         WHERE d.private = 0 AND u.id <> d.owner_id`,
+      )
+      .run(Date.now());
+    db.raw.exec(DOCS_V3_REBUILD_SQL);
+    db.raw.exec('COMMIT');
+  } catch (err) {
+    db.raw.exec('ROLLBACK');
+    throw err;
+  }
+  db.raw.exec('PRAGMA foreign_keys = ON');
+  const violations = db.raw.prepare('PRAGMA foreign_key_check').all();
+  if (violations.length > 0) {
+    throw new Error(`migration v2→v3: ${violations.length} foreign key violation(s)`);
+  }
+  db.raw
+    .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '3')")
+    .run();
+};
+
 export const openDb = (path = ':memory:'): Db => {
   const raw = new DatabaseSync(path);
   raw.exec('PRAGMA journal_mode = WAL');
   raw.exec('PRAGMA foreign_keys = ON');
   raw.exec(SCHEMA_SQL);
   const db: Db = { raw, close: () => raw.close() };
-  migrateV1ToV2(db); // no-op on v2 DBs; fresh DBs land at v2 via the rebuild
+  // The migration chain: fresh DBs converge on v3 exactly as old ones do.
+  migrateV1ToV2(db); // no-op on v2+ DBs; v1 docs rebuilt to the v2 shape
+  migrateV2ToV3(db); // no-op on v3 DBs; v2 docs rebuilt without `private`
   return db;
 };
 
@@ -327,10 +394,12 @@ export const listUsers = (db: Db): StoredUser[] =>
     .all() as unknown as UserRow[]).map(toStoredUser);
 
 /**
- * Delete a user and everything they own: their docs go first (the items
- * cascade via the FK), then the user row. Returns null when the user does not
- * exist. Their session cookies stop working immediately — the API session gate
- * re-checks findUserById on every request.
+ * Delete a user and everything they own: their docs go first (the items and
+ * any doc_access rows they own cascade via the FK), then the user row —
+ * grants they received on OTHER users' docs cascade away too (v0.4 §16.2.6;
+ * the docs themselves stay with their owners). Returns null when the user
+ * does not exist. Their session cookies stop working immediately — the API
+ * session gate re-checks findUserById on every request.
  */
 export const deleteUser = (db: Db, id: string): { deletedDocs: number } | null => {
   if (!findUserById(db, id)) return null;
@@ -344,22 +413,25 @@ export const deleteUser = (db: Db, id: string): { deletedDocs: number } | null =
 // --- docs ---
 
 /**
- * Docs visible to `viewerId`: everything shared, plus private docs the viewer
- * owns (PLAN §5.3 — enforced here so no route can forget it).
+ * Docs visible to `viewerId` (v0.4 §16.2 ACL): owned docs plus docs with a
+ * doc_access grant for the viewer. Enforced here so no route can forget it
+ * (404-never-403, §5.3). `access_count` drives the 🔒 badge (0 = private).
  */
 const LIST_DOCS_SQL = `
-  SELECT d.id, d.kind, d.title, d.updated_at, d.private, u.username AS owner_name,
+  SELECT d.id, d.kind, d.title, d.updated_at, u.username AS owner_name,
          (SELECT COUNT(*) FROM items i WHERE i.doc_id = d.id) AS item_count,
          (SELECT COUNT(*) FROM items i WHERE i.doc_id = d.id AND i.done = 1) AS done_count,
-         (SELECT COUNT(*) FROM table_rows r WHERE r.doc_id = d.id) AS row_count
+         (SELECT COUNT(*) FROM table_rows r WHERE r.doc_id = d.id) AS row_count,
+         (SELECT COUNT(*) FROM doc_access da WHERE da.doc_id = d.id) AS access_count
   FROM docs d
   JOIN users u ON u.id = d.owner_id
-  WHERE d.private = 0 OR d.owner_id = ?
+  WHERE d.owner_id = ?
+     OR EXISTS (SELECT 1 FROM doc_access da WHERE da.doc_id = d.id AND da.user_id = ?)
   ORDER BY d.updated_at DESC
 `;
 
 export const listDocs = (db: Db, viewerId: string): DocSummary[] =>
-  (db.raw.prepare(LIST_DOCS_SQL).all(viewerId) as unknown as DocListRow[]).map(
+  (db.raw.prepare(LIST_DOCS_SQL).all(viewerId, viewerId) as unknown as DocListRow[]).map(
     (row) => ({
       id: row.id,
       kind: toKind(row.kind),
@@ -369,13 +441,27 @@ export const listDocs = (db: Db, viewerId: string): DocSummary[] =>
       itemCount: Number(row.item_count),
       doneCount: Number(row.done_count),
       rowCount: Number(row.row_count),
-      private: row.private === 1,
+      accessCount: Number(row.access_count),
     }),
   );
 
+/**
+ * Grantee ids of a doc, owner excluded (the owner never carries a grant row —
+ * both write paths enforce that), sorted by username for determinism (§16.3).
+ */
+const listDocAccessIds = (db: Db, docId: string): string[] =>
+  (
+    db.raw
+      .prepare(
+        `SELECT u.id FROM doc_access da JOIN users u ON u.id = da.user_id
+         WHERE da.doc_id = ? ORDER BY u.username ASC`,
+      )
+      .all(docId) as unknown as Array<{ id: string }>
+  ).map((row) => row.id);
+
 export const getDoc = (db: Db, id: string): Doc | null => {
   const row = oneRow<DocRow>(db.raw.prepare('SELECT * FROM docs WHERE id = ?').get(id));
-  return row ? toDoc(row) : null;
+  return row ? toDoc(row, listDocAccessIds(db, id)) : null;
 };
 
 export const createDoc = (
@@ -385,7 +471,6 @@ export const createDoc = (
     title?: string;
     content?: string;
     ownerId: string;
-    private?: boolean;
     /**
      * kind === 'table' only (PLAN §15.4): initial column titles, in order.
      * Absent → one empty-title column. Titles are stored as given — the
@@ -393,6 +478,7 @@ export const createDoc = (
      * the doc, so a table never exists without its columns.
      */
     columns?: string[];
+    // v0.4 §16.2.4: no privacy input — docs start private (zero grants).
   },
 ): Doc => {
   const id = randomUUID();
@@ -401,18 +487,9 @@ export const createDoc = (
   try {
     db.raw
       .prepare(
-        'INSERT INTO docs (id, owner_id, private, kind, title, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO docs (id, owner_id, kind, title, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
       )
-      .run(
-        id,
-        input.ownerId,
-        input.private === true ? 1 : 0,
-        input.kind,
-        input.title ?? '',
-        input.content ?? '',
-        now,
-        now,
-      );
+      .run(id, input.ownerId, input.kind, input.title ?? '', input.content ?? '', now, now);
     if (input.kind === 'table') {
       const titles = input.columns ?? [''];
       const insertColumn = db.raw.prepare(
@@ -430,7 +507,7 @@ export const createDoc = (
   return getDoc(db, id)!;
 };
 
-type DocPatch = { title?: string; content?: string; private?: boolean };
+type DocPatch = { title?: string; content?: string };
 
 /**
  * Declarative patch application: defined patch fields become SET clauses,
@@ -464,10 +541,34 @@ export const updateDoc = (db: Db, id: string, patch: DocPatch): Doc | null => {
     patchClauses({
       title: patch.title,
       content: patch.content,
-      private: patch.private === undefined ? undefined : patch.private ? 1 : 0,
     }),
   );
   return getDoc(db, id);
+};
+
+/**
+ * v0.4 §16.3 (PUT /api/docs/:id/access): full replacement of the grant set
+ * in one transaction (delete-then-insert). Does NOT bump `docs.updated_at`
+ * (P-A5 — an access change shouldn't jump the list). The route validates
+ * ownership and the id set first; this assumes the ids are verified to exist.
+ * Returns null when the doc is missing.
+ */
+export const setDocAccess = (db: Db, docId: string, userIds: string[]): Doc | null => {
+  if (!getDoc(db, docId)) return null;
+  const now = Date.now();
+  db.raw.exec('BEGIN');
+  try {
+    db.raw.prepare('DELETE FROM doc_access WHERE doc_id = ?').run(docId);
+    const insert = db.raw.prepare(
+      'INSERT INTO doc_access (doc_id, user_id, created_at) VALUES (?, ?, ?)',
+    );
+    userIds.forEach((userId) => insert.run(docId, userId, now));
+    db.raw.exec('COMMIT');
+  } catch (err) {
+    db.raw.exec('ROLLBACK');
+    throw err;
+  }
+  return getDoc(db, docId);
 };
 
 export const deleteDoc = (db: Db, id: string): boolean =>

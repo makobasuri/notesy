@@ -136,7 +136,7 @@ test('heartbeat frames keep an idle stream alive', { timeout: 10_000 }, async ()
   await stream.close();
 });
 
-test('every mutation publishes; shared docs reach all subscribers', { timeout: 15_000 }, async () => {
+test('every mutation publishes; granted docs reach all subscribers', { timeout: 15_000 }, async () => {
   const aliceCookie = await loginCookie(USER_A);
   const bobCookie = await loginCookie(USER_B);
   const alice = await openStream(aliceCookie);
@@ -146,7 +146,7 @@ test('every mutation publishes; shared docs reach all subscribers', { timeout: 1
     assert.deepEqual(await bob.readEvent(2_000), expected, 'bob');
   };
 
-  // doc created (shared by default) — reaches both, in both directions
+  // doc created — v0.4: private on creation, so only alice gets the event
   const created = await app.request('/api/docs', {
     method: 'POST',
     headers: { cookie: aliceCookie, 'content-type': 'application/json' },
@@ -154,6 +154,19 @@ test('every mutation publishes; shared docs reach all subscribers', { timeout: 1
   });
   assert.equal(created.status, 201);
   const doc = await json(created);
+  await alice.readEvent(2_000);
+  assert.equal(await bob.readEvent(250), null, 'ungranted doc events stay with the owner');
+
+  // grant bob (§16.7 rule: cross-user access is granted explicitly) — the
+  // grant's doc.upsert reaches both, pinning the grant-flow filtering
+  const bobId = store.findUserByUsername(db, USER_B)?.id;
+  assert.ok(bobId);
+  const grant = await app.request(`/api/docs/${doc.id}/access`, {
+    method: 'PUT',
+    headers: { cookie: aliceCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ userIds: [bobId] }),
+  });
+  assert.equal(grant.status, 200);
   await both({ type: 'doc.upsert', docId: doc.id });
 
   // doc updated
@@ -200,24 +213,31 @@ test('every mutation publishes; shared docs reach all subscribers', { timeout: 1
   await bob.close();
 });
 
-test('private doc events reach the owner only', { timeout: 15_000 }, async () => {
+test('ungranted doc events stay with the owner; grants and revocation re-filter (§16.2)', { timeout: 15_000 }, async () => {
   const aliceCookie = await loginCookie(USER_A);
   const bobCookie = await loginCookie(USER_B);
   const alice = await openStream(aliceCookie);
   const bob = await openStream(bobCookie);
 
+  // v0.4: docs are private on creation (zero grants) — no `private` body field
   const created = await app.request('/api/docs', {
     method: 'POST',
     headers: { cookie: aliceCookie, 'content-type': 'application/json' },
-    body: JSON.stringify({ kind: 'note', title: 'Diary', private: true }),
+    body: JSON.stringify({ kind: 'note', title: 'Diary' }),
   });
   assert.equal(created.status, 201);
   const doc = await json(created);
+  const setAccess = (userIds: string[]) =>
+    app.request(`/api/docs/${doc.id}/access`, {
+      method: 'PUT',
+      headers: { cookie: aliceCookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ userIds }),
+    });
 
   assert.deepEqual(await alice.readEvent(2_000), { type: 'doc.upsert', docId: doc.id });
-  assert.equal(await bob.readEvent(250), null, 'bob must not see private-doc events');
+  assert.equal(await bob.readEvent(250), null, 'bob must not see ungranted-doc events');
 
-  // items on the private doc stay owner-only too
+  // items on the ungranted doc stay owner-only too
   const itemRes = await app.request(`/api/docs/${doc.id}/items`, {
     method: 'POST',
     headers: { cookie: aliceCookie, 'content-type': 'application/json' },
@@ -231,16 +251,34 @@ test('private doc events reach the owner only', { timeout: 15_000 }, async () =>
   });
   assert.equal(await bob.readEvent(250), null);
 
-  // owner edits stay owner-only
+  // grant bob → his stream opens for this doc (grant-flow filtering)
+  const bobId = store.findUserByUsername(db, USER_B)?.id;
+  assert.ok(bobId);
+  assert.equal((await setAccess([bobId])).status, 200);
+  await alice.readEvent(2_000); // the grant's doc.upsert
+  assert.deepEqual(await bob.readEvent(2_000), { type: 'doc.upsert', docId: doc.id });
+
+  // owner edits now reach both
   await app.request(`/api/docs/${doc.id}`, {
     method: 'PATCH',
     headers: { cookie: aliceCookie, 'content-type': 'application/json' },
     body: JSON.stringify({ content: 'deep secret' }),
   });
-  assert.deepEqual(await alice.readEvent(2_000), { type: 'doc.upsert', docId: doc.id });
-  assert.equal(await bob.readEvent(250), null);
+  await alice.readEvent(2_000);
+  assert.deepEqual(await bob.readEvent(2_000), { type: 'doc.upsert', docId: doc.id });
 
-  // deletion too
+  // revoke → the stream closes again: alice's next edit reaches her only
+  assert.equal((await setAccess([])).status, 200);
+  await alice.readEvent(2_000); // the revoke's doc.upsert
+  await app.request(`/api/docs/${doc.id}`, {
+    method: 'PATCH',
+    headers: { cookie: aliceCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ content: 'secret again' }),
+  });
+  await alice.readEvent(2_000);
+  assert.equal(await bob.readEvent(250), null, 'a revoked user must stop receiving events');
+
+  // deletion too — the pre-delete publish reaches viewers who can still see it
   await app.request(`/api/docs/${doc.id}`, {
     method: 'DELETE',
     headers: { cookie: aliceCookie },

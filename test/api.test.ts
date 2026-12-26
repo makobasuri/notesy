@@ -66,10 +66,11 @@ test('creates a checklist and lists it with counts', async () => {
     body: JSON.stringify({ kind: 'checklist', title: 'Shopping' }),
   });
   assert.equal(created.status, 201);
-  const doc = (await body(created)) as { id: string; kind: string; title: string; private: boolean };
+  const doc = (await body(created)) as { id: string; kind: string; title: string; accessUserIds: string[] };
   assert.equal(doc.kind, 'checklist');
   assert.equal(doc.title, 'Shopping');
-  assert.equal(doc.private, false);
+  // v0.4 §16.2.4: docs are private on creation — zero grants.
+  assert.deepEqual(doc.accessUserIds, []);
 
   await app.request(`/api/docs/${doc.id}/items`, {
     method: 'POST',
@@ -325,13 +326,14 @@ const reorderFixture = (): ReorderFixture => {
   return { db: rdb, app: rapp, events, cookie };
 };
 
-/** Creates a checklist doc with `texts` items (positions 0..n-1); returns ids. */
+/** Creates a checklist doc with `texts` items (positions 0..n-1); returns ids.
+ *  v0.4 §16.7 rule: docs start private (no grants) — a test that needs
+ *  cross-user access grants it explicitly via PUT /api/docs/:id/access. */
 const createListWith = async (
   fixture: ReorderFixture,
   cookie: string,
   title: string,
   texts: string[],
-  options: { private?: boolean } = {},
 ): Promise<{ docId: string; ids: string[] }> => {
   const docRes = await fixture.app.request('/api/docs', {
     method: 'POST',
@@ -339,7 +341,6 @@ const createListWith = async (
     body: JSON.stringify({
       kind: 'checklist',
       title,
-      private: options.private ?? false,
     }),
   });
   assert.equal(docRes.status, 201);
@@ -428,18 +429,13 @@ test('reorder: an empty ids array → 400 (B13)', async () => {
   }
 });
 
-test('reorder: another user cannot reorder a private doc → 404 (B13)', async () => {
+test('reorder: another user cannot reorder a doc without grants → 404 (B13)', async () => {
   const fixture = reorderFixture();
   try {
     const alice = await fixture.cookie('alice');
     const bob = await fixture.cookie('bob');
-    const { docId, ids } = await createListWith(
-      fixture,
-      alice,
-      'Secret',
-      ['A', 'B'],
-      { private: true },
-    );
+    // v0.4: docs are private on creation — no grants means invisible to bob.
+    const { docId, ids } = await createListWith(fixture, alice, 'Secret', ['A', 'B']);
 
     // bob cannot see the doc; reorder must 404 (never 403), per PLAN §5.3
     assert.equal((await reorder(fixture, bob, docId, [ids[1], ids[0]])).status, 404);

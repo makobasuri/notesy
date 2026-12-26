@@ -83,6 +83,7 @@ after(() => db.close());
 test('health is public; everything else under /api 401s without a session', async () => {
   assert.equal((await app.request('/api/health')).status, 200);
   assert.equal((await app.request('/api/me')).status, 401);
+  assert.equal((await app.request('/api/users')).status, 401);
   assert.equal((await app.request('/api/docs')).status, 401);
   assert.equal((await app.request('/api/docs/whatever')).status, 401);
   assert.equal(
@@ -206,36 +207,37 @@ test('per-user sessions: /api/me reflects the cookie owner', async () => {
   assert.deepEqual(await bobMe.json(), { id: userIds.bob, username: 'bob' });
 });
 
-// --- private-doc visibility (PLAN §5.3) ----------------------------------
+// --- access control (v0.4, PLAN §16.2/§16.3) ------------------------------
 
-test('private docs: owner sees and edits; non-owner gets 404 on read AND write', async () => {
+test('docs are private on creation; non-owners get 404 on read AND write', async () => {
   const aliceCookie = sessionCookieFrom(await login(app, 'alice'));
   const bobCookie = sessionCookieFrom(await login(app, 'bob'));
 
-  const privateRes = await createDoc(aliceCookie, {
-    kind: 'note',
-    title: 'Alice private',
-    private: true,
-  });
-  assert.equal(privateRes.status, 201);
-  const privateDoc = (await privateRes.json()) as { id: string; ownerId: string; private: boolean };
-  assert.equal(privateDoc.private, true);
-  assert.equal(privateDoc.ownerId, userIds.alice);
+  const created = await createDoc(aliceCookie, { kind: 'note', title: 'Alice private' });
+  assert.equal(created.status, 201);
+  const doc = (await created.json()) as {
+    id: string;
+    ownerId: string;
+    accessUserIds: string[];
+  };
+  // §16.2.4: every new doc starts with zero grants — private by default.
+  assert.deepEqual(doc.accessUserIds, []);
+  assert.equal(doc.ownerId, userIds.alice);
 
   // owner: read works
   assert.equal(
-    (await app.request(`/api/docs/${privateDoc.id}`, { headers: { cookie: aliceCookie } })).status,
+    (await app.request(`/api/docs/${doc.id}`, { headers: { cookie: aliceCookie } })).status,
     200,
   );
   // non-owner: read 404s
   assert.equal(
-    (await app.request(`/api/docs/${privateDoc.id}`, { headers: { cookie: bobCookie } })).status,
+    (await app.request(`/api/docs/${doc.id}`, { headers: { cookie: bobCookie } })).status,
     404,
   );
   // non-owner: write 404s (patch, delete, items)
   assert.equal(
     (
-      await app.request(`/api/docs/${privateDoc.id}`, {
+      await app.request(`/api/docs/${doc.id}`, {
         method: 'PATCH',
         headers: { cookie: bobCookie, ...jsonHeaders },
         body: JSON.stringify({ title: 'hacked' }),
@@ -245,13 +247,13 @@ test('private docs: owner sees and edits; non-owner gets 404 on read AND write',
   );
   assert.equal(
     (
-      await app.request(`/api/docs/${privateDoc.id}`, { method: 'DELETE', headers: { cookie: bobCookie } })
+      await app.request(`/api/docs/${doc.id}`, { method: 'DELETE', headers: { cookie: bobCookie } })
     ).status,
     404,
   );
   assert.equal(
     (
-      await app.request(`/api/docs/${privateDoc.id}/items`, {
+      await app.request(`/api/docs/${doc.id}/items`, {
         method: 'POST',
         headers: { cookie: bobCookie, ...jsonHeaders },
         body: JSON.stringify({ text: 'sneaky' }),
@@ -261,13 +263,13 @@ test('private docs: owner sees and edits; non-owner gets 404 on read AND write',
   );
   assert.equal(
     (
-      await app.request(`/api/docs/${privateDoc.id}/items`, { headers: { cookie: bobCookie } })
+      await app.request(`/api/docs/${doc.id}/items`, { headers: { cookie: bobCookie } })
     ).status,
     404,
   );
 
   // items on a private doc are invisible/unwritable for the non-owner too
-  const itemRes = await app.request(`/api/docs/${privateDoc.id}/items`, {
+  const itemRes = await app.request(`/api/docs/${doc.id}/items`, {
     method: 'POST',
     headers: { cookie: aliceCookie, ...jsonHeaders },
     body: JSON.stringify({ text: 'mine' }),
@@ -292,40 +294,32 @@ test('private docs: owner sees and edits; non-owner gets 404 on read AND write',
   );
 });
 
-test('doc list filters private docs to their owner', async () => {
-  const aliceCookie = sessionCookieFrom(await login(app, 'alice'));
-  const bobCookie = sessionCookieFrom(await login(app, 'bob'));
-
-  const privateDoc = (await (
-    await createDoc(aliceCookie, { kind: 'note', title: 'Listed private', private: true })
-  ).json()) as { id: string };
-  const sharedDoc = (await (
-    await createDoc(aliceCookie, { kind: 'note', title: 'Listed shared' })
-  ).json()) as { id: string };
-
-  const aliceList = (await (
-    await app.request('/api/docs', { headers: { cookie: aliceCookie } })
-  ).json()) as Array<{ id: string; private: boolean }>;
-  const bobList = (await (
-    await app.request('/api/docs', { headers: { cookie: bobCookie } })
-  ).json()) as Array<{ id: string; private: boolean }>;
-
-  assert.ok(aliceList.some((d) => d.id === privateDoc.id && d.private === true));
-  assert.ok(aliceList.some((d) => d.id === sharedDoc.id && d.private === false));
-  assert.equal(bobList.some((d) => d.id === privateDoc.id), false);
-  assert.ok(bobList.some((d) => d.id === sharedDoc.id));
-});
-
-test('shared docs: anyone signed in can edit, but only the owner toggles privacy', async () => {
+test('grant flow: PUT access grants RW; revoke takes it back', async () => {
   const aliceCookie = sessionCookieFrom(await login(app, 'alice'));
   const bobCookie = sessionCookieFrom(await login(app, 'bob'));
 
   const doc = (await (
-    await createDoc(aliceCookie, { kind: 'note', title: 'Shared', content: 'v1' })
-  ).json()) as { id: string; private: boolean };
-  assert.equal(doc.private, false);
+    await createDoc(aliceCookie, { kind: 'note', title: 'Grantable', content: 'v1' })
+  ).json()) as { id: string };
+  assert.equal(
+    (await app.request(`/api/docs/${doc.id}`, { headers: { cookie: bobCookie } })).status,
+    404,
+  );
 
-  // bob can edit a shared doc
+  // grant bob → bob can read AND write (RW is one notion, §16.2.2)
+  const granted = await app.request(`/api/docs/${doc.id}/access`, {
+    method: 'PUT',
+    headers: { cookie: aliceCookie, ...jsonHeaders },
+    body: JSON.stringify({ userIds: [userIds.bob] }),
+  });
+  assert.equal(granted.status, 200);
+  const grantedDoc = (await granted.json()) as { accessUserIds: string[] };
+  assert.deepEqual(grantedDoc.accessUserIds, [userIds.bob]);
+
+  assert.equal(
+    (await app.request(`/api/docs/${doc.id}`, { headers: { cookie: bobCookie } })).status,
+    200,
+  );
   const bobEdit = await app.request(`/api/docs/${doc.id}`, {
     method: 'PATCH',
     headers: { cookie: bobCookie, ...jsonHeaders },
@@ -333,64 +327,196 @@ test('shared docs: anyone signed in can edit, but only the owner toggles privacy
   });
   assert.equal(bobEdit.status, 200);
   assert.equal(((await bobEdit.json()) as { content: string }).content, 'v2 by bob');
-
-  // bob cannot make it private (owner-only)
-  const privacyAttempt = await app.request(`/api/docs/${doc.id}`, {
-    method: 'PATCH',
+  const bobItem = await app.request(`/api/docs/${doc.id}/items`, {
+    method: 'POST',
     headers: { cookie: bobCookie, ...jsonHeaders },
-    body: JSON.stringify({ private: true }),
+    body: JSON.stringify({ text: 'grantee item' }),
   });
-  assert.equal(privacyAttempt.status, 403);
+  assert.equal(bobItem.status, 201);
 
-  // alice can toggle her own doc, and it disappears from bob's view
-  const toggle = await app.request(`/api/docs/${doc.id}`, {
-    method: 'PATCH',
+  // revoke (empty set) → bob is invisible again
+  const afterEdit = (await (
+    await app.request(`/api/docs/${doc.id}`, { headers: { cookie: aliceCookie } })
+  ).json()) as { updatedAt: number };
+  const revoked = await app.request(`/api/docs/${doc.id}/access`, {
+    method: 'PUT',
     headers: { cookie: aliceCookie, ...jsonHeaders },
-    body: JSON.stringify({ private: true }),
+    body: JSON.stringify({ userIds: [] }),
   });
-  assert.equal(toggle.status, 200);
-  assert.equal(((await toggle.json()) as { private: boolean }).private, true);
+  assert.equal(revoked.status, 200);
+  assert.deepEqual(((await revoked.json()) as { accessUserIds: string[] }).accessUserIds, []);
+  // an access change does NOT bump docs.updated_at (P-A5 — no list jump)
+  const afterRevoke = (await (
+    await app.request(`/api/docs/${doc.id}`, { headers: { cookie: aliceCookie } })
+  ).json()) as { updatedAt: number };
+  assert.equal(afterRevoke.updatedAt, afterEdit.updatedAt);
   assert.equal(
     (await app.request(`/api/docs/${doc.id}`, { headers: { cookie: bobCookie } })).status,
     404,
   );
 });
 
-test('delete rule: any signed-in user can delete a shared doc; private docs stay owner-only', async () => {
+test('access endpoint: owner-only management + validation (§16.3)', async () => {
   const aliceCookie = sessionCookieFrom(await login(app, 'alice'));
   const bobCookie = sessionCookieFrom(await login(app, 'bob'));
 
-  // shared doc: bob (non-owner) can delete it; it's then gone for alice too
-  const sharedDoc = (await (
-    await createDoc(aliceCookie, { kind: 'note', title: 'Deletable shared' })
-  ).json()) as { id: string };
+  const doc = (await (
+    await createDoc(aliceCookie, { kind: 'note', title: 'Managed' })
+  ).json()) as { id: string; ownerId: string };
+
+  // inaccessible doc → 404, never 403 (§5.3): bob cannot even probe it
   assert.equal(
     (
-      await app.request(`/api/docs/${sharedDoc.id}`, { method: 'DELETE', headers: { cookie: bobCookie } })
+      await app.request(`/api/docs/${doc.id}/access`, {
+        method: 'PUT',
+        headers: { cookie: bobCookie, ...jsonHeaders },
+        body: JSON.stringify({ userIds: [] }),
+      })
     ).status,
-    204,
-  );
-  assert.equal(
-    (await app.request(`/api/docs/${sharedDoc.id}`, { headers: { cookie: aliceCookie } })).status,
     404,
   );
 
-  // private doc: bob gets 404 (no existence leak); only alice can delete it
-  const privateDoc = (await (
-    await createDoc(aliceCookie, { kind: 'note', title: 'Deletable private', private: true })
+  // grant bob, then bob (a grantee) gets 403 — management is owner-only
+  await app.request(`/api/docs/${doc.id}/access`, {
+    method: 'PUT',
+    headers: { cookie: aliceCookie, ...jsonHeaders },
+    body: JSON.stringify({ userIds: [userIds.bob] }),
+  });
+  const granteeAttempt = await app.request(`/api/docs/${doc.id}/access`, {
+    method: 'PUT',
+    headers: { cookie: bobCookie, ...jsonHeaders },
+    body: JSON.stringify({ userIds: [] }),
+  });
+  assert.equal(granteeAttempt.status, 403);
+  assert.equal(((await granteeAttempt.json()) as { error: string }).error,
+    'only the owner can change access');
+
+  // validation: unknown id, owner in list, non-array, >50 — all 400
+  const put = (body: unknown) =>
+    app.request(`/api/docs/${doc.id}/access`, {
+      method: 'PUT',
+      headers: { cookie: aliceCookie, ...jsonHeaders },
+      body: JSON.stringify(body),
+    });
+  const unknown = await put({ userIds: ['no-such-user'] });
+  assert.equal(unknown.status, 400);
+  assert.equal(((await unknown.json()) as { error: string }).error, 'unknown user id');
+  const ownerInList = await put({ userIds: [userIds.bob, doc.ownerId] });
+  assert.equal(ownerInList.status, 400);
+  assert.equal(((await ownerInList.json()) as { error: string }).error,
+    'the owner always has access');
+  const notArray = await put({ userIds: 'bob' });
+  assert.equal(notArray.status, 400);
+  const tooMany = await put({ userIds: Array.from({ length: 51 }, (_, i) => i) });
+  assert.equal(tooMany.status, 400);
+
+  // duplicates are silently deduped (set semantics)
+  const duped = await put({ userIds: [userIds.bob, userIds.bob] });
+  assert.equal(duped.status, 200);
+  assert.deepEqual(((await duped.json()) as { accessUserIds: string[] }).accessUserIds,
+    [userIds.bob]);
+});
+
+test('grantees may delete the doc (P-A2, §16.2.2)', async () => {
+  const aliceCookie = sessionCookieFrom(await login(app, 'alice'));
+  const bobCookie = sessionCookieFrom(await login(app, 'bob'));
+
+  const doc = (await (
+    await createDoc(aliceCookie, { kind: 'note', title: 'Deletable by grantee' })
   ).json()) as { id: string };
+  await app.request(`/api/docs/${doc.id}/access`, {
+    method: 'PUT',
+    headers: { cookie: aliceCookie, ...jsonHeaders },
+    body: JSON.stringify({ userIds: [userIds.bob] }),
+  });
   assert.equal(
     (
-      await app.request(`/api/docs/${privateDoc.id}`, { method: 'DELETE', headers: { cookie: bobCookie } })
-    ).status,
-    404,
-  );
-  assert.equal(
-    (
-      await app.request(`/api/docs/${privateDoc.id}`, { method: 'DELETE', headers: { cookie: aliceCookie } })
+      await app.request(`/api/docs/${doc.id}`, { method: 'DELETE', headers: { cookie: bobCookie } })
     ).status,
     204,
   );
+  // gone for the owner too; the grants cascaded away with it (§16.2.6)
+  assert.equal(
+    (await app.request(`/api/docs/${doc.id}`, { headers: { cookie: aliceCookie } })).status,
+    404,
+  );
+  const grants = (
+    db.raw.prepare('SELECT COUNT(*) AS n FROM doc_access WHERE doc_id = ?').get(doc.id) as {
+      n: number;
+    }
+  ).n;
+  assert.equal(Number(grants), 0);
+});
+
+test('GET /api/users: session-gated; {id, username} only, ordered', async () => {
+  assert.equal((await app.request('/api/users')).status, 401);
+  const aliceCookie = sessionCookieFrom(await login(app, 'alice'));
+  const res = await app.request('/api/users', { headers: { cookie: aliceCookie } });
+  assert.equal(res.status, 200);
+  const users = (await res.json()) as Array<{ id: string; username: string }>;
+  // other tests in this file have created extra users (frank) — assert the
+  // shape + membership, not an exact roster (§16.7: lists all users)
+  const usernames = users.map((user) => user.username);
+  assert.ok(usernames.includes('alice') && usernames.includes('bob'));
+  assert.deepEqual(usernames, [...usernames].sort()); // ORDER BY username
+  // no password material ever leaves the server
+  for (const user of users) {
+    assert.deepEqual(Object.keys(user).sort(), ['id', 'username']);
+  }
+  assert.ok(users.some((user) => user.id === userIds.alice && user.username === 'alice'));
+  assert.ok(users.some((user) => user.id === userIds.bob && user.username === 'bob'));
+});
+
+test('doc list filters by ACL; accessCount drives the 🔒 badge (§16.2)', async () => {
+  const aliceCookie = sessionCookieFrom(await login(app, 'alice'));
+  const bobCookie = sessionCookieFrom(await login(app, 'bob'));
+
+  const privateDoc = (await (
+    await createDoc(aliceCookie, { kind: 'note', title: 'Listed private' })
+  ).json()) as { id: string };
+  const sharedDoc = (await (
+    await createDoc(aliceCookie, { kind: 'note', title: 'Listed shared' })
+  ).json()) as { id: string };
+  await app.request(`/api/docs/${sharedDoc.id}/access`, {
+    method: 'PUT',
+    headers: { cookie: aliceCookie, ...jsonHeaders },
+    body: JSON.stringify({ userIds: [userIds.bob] }),
+  });
+
+  const aliceList = (await (
+    await app.request('/api/docs', { headers: { cookie: aliceCookie } })
+  ).json()) as Array<{ id: string; accessCount: number }>;
+  const bobList = (await (
+    await app.request('/api/docs', { headers: { cookie: bobCookie } })
+  ).json()) as Array<{ id: string; accessCount: number }>;
+
+  const alicePrivate = aliceList.find((d) => d.id === privateDoc.id);
+  const aliceShared = aliceList.find((d) => d.id === sharedDoc.id);
+  assert.ok(alicePrivate, 'owner sees her private doc');
+  assert.equal(alicePrivate?.accessCount, 0); // 0 → 🔒 badge
+  assert.ok(aliceShared, 'owner sees her shared doc');
+  assert.equal(aliceShared?.accessCount, 1);
+  // bob sees only the granted doc
+  assert.equal(bobList.some((d) => d.id === privateDoc.id), false);
+  assert.equal(bobList.some((d) => d.id === sharedDoc.id && d.accessCount === 1), true);
+});
+
+test('store.deleteUser cascades doc_access grants (§16.2.6)', async () => {
+  const aliceCookie = sessionCookieFrom(await login(app, 'alice'));
+  const erinId = createUser('erin');
+
+  const doc = (await (
+    await createDoc(aliceCookie, { kind: 'note', title: 'Grant cascades' })
+  ).json()) as { id: string };
+  store.setDocAccess(db, doc.id, [erinId]);
+  assert.deepEqual(store.getDoc(db, doc.id)?.accessUserIds, [erinId]);
+
+  store.deleteUser(db, erinId);
+  // the doc stays with its owner; the grant to the deleted user is gone
+  const remaining = store.getDoc(db, doc.id);
+  assert.equal(remaining?.ownerId, userIds.alice);
+  assert.deepEqual(remaining?.accessUserIds, []);
+  assert.deepEqual(db.raw.prepare('PRAGMA foreign_key_check').all(), []);
 });
 
 // --- progressive lockout (PLAN §5.4) --------------------------------------

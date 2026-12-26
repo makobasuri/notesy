@@ -35,6 +35,7 @@ import { createEventHub, type EventHub } from './events.js';
 import type {
   CreateDocBody,
   UpdateDocBody,
+  SetAccessBody,
   CreateItemBody,
   UpdateItemBody,
   ReorderItemsBody,
@@ -85,6 +86,9 @@ const MAX_REORDER_IDS = 500;
 
 /** v0.3 (PLAN §15.4): cap on columns per table doc. */
 const MAX_TABLE_COLUMNS = 50;
+
+/** v0.4 (PLAN §16.3): cap on grantees per doc (PUT /api/docs/:id/access). */
+const MAX_ACCESS_USERS = 50;
 
 /**
  * PLAN §5.5: JSON bodies must arrive as `application/json` — a cross-origin
@@ -250,6 +254,13 @@ export function buildApp(deps: AppDeps): Hono<AppEnv> {
     return c.json({ id: user.id, username: user.username });
   });
 
+  // v0.4 §16.2.5: the user list is public to signed-in users (the Sharing
+  // dialog checklist is fed by this). {id, username} only — never password
+  // material; ORDER BY username via store.listUsers.
+  app.get('/api/users', (c) =>
+    c.json(store.listUsers(db).map(({ id, username }) => ({ id, username }))),
+  );
+
   app.post('/api/logout', (c) => {
     deleteCookie(c, SESSION_COOKIE, { path: '/' });
     return c.body(null, 204);
@@ -333,7 +344,6 @@ export function buildApp(deps: AppDeps): Hono<AppEnv> {
       title: typeof body.title === 'string' ? body.title : '',
       content: typeof body.content === 'string' ? body.content : '',
       ownerId: c.get('user').id,
-      private: body.private === true,
       columns: body.columns?.map((title) => title.trim()),
     });
     hub.publish({ type: 'doc.upsert', docId: doc.id });
@@ -348,26 +358,56 @@ export function buildApp(deps: AppDeps): Hono<AppEnv> {
   app.patch('/api/docs/:id', async (c) => {
     const user = c.get('user');
     const docId = c.req.param('id');
-    const existing = store.getDoc(db, docId);
-    if (!canAccessDoc(existing, user.id)) return notFound(c);
+    if (!canAccessDoc(store.getDoc(db, docId), user.id)) return notFound(c);
     const body = await readJsonBody<UpdateDocBody>(c);
-    if (body?.private !== undefined && existing.ownerId !== user.id) {
-      return c.json({ error: 'only the owner can change privacy' }, 403);
-    }
-    if (
-      !body ||
-      (body.title === undefined && body.content === undefined && body.private === undefined)
-    ) {
+    // v0.4 §16.3: title/content only — the old owner-only-privacy block is
+    // gone with the `private` field. A stale queued body carrying `private`
+    // hits this 400 path and the outbox drops it with a notice (self-healing).
+    if (!body || (body.title === undefined && body.content === undefined)) {
       return c.json({ error: 'nothing to update' }, 400);
     }
     const doc = store.updateDoc(db, docId, {
       title: body.title,
       content: body.content,
-      private: body.private,
     });
     if (!doc) return notFound(c);
     hub.publish({ type: 'doc.upsert', docId });
     return c.json(doc);
+  });
+
+  // v0.4 §16.3 (PUT /api/docs/:id/access): full replacement of the grant set.
+  // Inaccessible/missing → 404 (§5.3); accessible but not the owner → 403
+  // (the private-toggle 403 precedent, §16.2.3). Does NOT bump
+  // docs.updated_at (P-A5). Publishes doc.upsert like every doc mutation.
+  app.put('/api/docs/:id/access', async (c) => {
+    const user = c.get('user');
+    const docId = c.req.param('id');
+    const doc = store.getDoc(db, docId);
+    if (!canAccessDoc(doc, user.id)) return notFound(c);
+    if (doc.ownerId !== user.id) {
+      return c.json({ error: 'only the owner can change access' }, 403);
+    }
+    const body = await readJsonBody<SetAccessBody>(c);
+    const userIds = body?.userIds;
+    if (!Array.isArray(userIds) || !userIds.every((id) => typeof id === 'string')) {
+      return c.json({ error: 'userIds must be an array of strings' }, 400);
+    }
+    if (userIds.length > MAX_ACCESS_USERS) {
+      return c.json({ error: `at most ${MAX_ACCESS_USERS} users can be granted access` }, 400);
+    }
+    // Set semantics: duplicates are silently deduped (§16.3).
+    const uniqueIds = [...new Set(userIds)];
+    const knownIds = new Set(store.listUsers(db).map((existing) => existing.id));
+    if (!uniqueIds.every((id) => knownIds.has(id))) {
+      return c.json({ error: 'unknown user id' }, 400);
+    }
+    if (uniqueIds.includes(doc.ownerId)) {
+      return c.json({ error: 'the owner always has access' }, 400);
+    }
+    const updated = store.setDocAccess(db, docId, uniqueIds);
+    if (!updated) return notFound(c);
+    hub.publish({ type: 'doc.upsert', docId });
+    return c.json(updated);
   });
 
   app.delete('/api/docs/:id', (c) => {

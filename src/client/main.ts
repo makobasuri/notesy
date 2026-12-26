@@ -409,8 +409,10 @@ const docCard = (doc: DocSummary): HTMLElement => {
       'div',
       { class: 'card-meta' },
       element('span', { class: `badge badge-${doc.kind}` }, doc.kind),
-      ...(doc.private
-        ? [element('span', { class: 'badge badge-private', title: 'Private — only the owner sees this' }, '🔒')]
+      // v0.4 §16.6/P-A8: 🔒 iff zero grants; no "shared with N" hint (cards
+      // stay clean).
+      ...(doc.accessCount === 0
+        ? [element('span', { class: 'badge badge-private', title: 'Private — only you' }, '🔒')]
         : []),
       element('span', { class: 'card-author' }, `by ${doc.ownerName}`),
       element('span', {}, meta),
@@ -469,7 +471,6 @@ const docView = async (id: string): Promise<HTMLElement> => {
   // blur (see scheduleResyncAfterEdit).
   titleInput.addEventListener('blur', (ev) => scheduleResyncAfterEdit(ev));
 
-  const toggle = privateToggle(doc);
   const body =
     doc.kind === 'table'
       ? tableView(doc, await api.getTable(doc.id))
@@ -485,39 +486,8 @@ const docView = async (id: string): Promise<HTMLElement> => {
       { class: 'title-row' },
       titleInput,
       element('span', { class: 'save-indicator', 'aria-hidden': 'true' }),
-      ...(toggle ? [toggle] : []),
     ),
     body,
-  );
-};
-
-/** "Private — only me" toggle; owner only (server enforces the same rule). */
-const privateToggle = (doc: Doc): HTMLElement | null => {
-  if (doc.ownerId !== currentUser?.id) return null;
-  const checkbox = element('input', { type: 'checkbox' });
-  checkbox.checked = doc.private;
-  checkbox.addEventListener('change', () => {
-    // The checkbox state itself is the feedback; errors revert it.
-    if (
-      queueIfOffline('PATCH', `/api/docs/${encodeURIComponent(doc.id)}`, {
-        private: checkbox.checked,
-      })
-    ) {
-      return;
-    }
-    markOwnMutation(`doc:${doc.id}`); // B8: the checkbox state is the feedback
-    void api
-      .updateDoc(doc.id, { private: checkbox.checked })
-      .catch((err) => {
-        checkbox.checked = !checkbox.checked;
-        reportError('Update', err);
-      });
-  });
-  return element(
-    'label',
-    { class: 'private-toggle' },
-    checkbox,
-    element('span', {}, 'Private — only me'),
   );
 };
 

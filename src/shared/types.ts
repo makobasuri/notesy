@@ -14,10 +14,10 @@ export interface Doc {
   title: string;
   /** Free text for notes; unused for checklists. */
   content: string;
-  /** Creator; drives the private rule (only the owner may toggle it). */
+  /** Creator; always has access (and is the only one who can manage it). */
   ownerId: string;
-  /** true = only the owner sees/edits this doc. */
-  private: boolean;
+  /** Users granted RW access (owner excluded). Empty = private. §16.2 (v0.4) */
+  accessUserIds: string[];
   createdAt: number;
   updatedAt: number;
 }
@@ -44,8 +44,8 @@ export interface DocSummary {
   doneCount: number;
   /** kind === 'table' only: row count (0 for notes/checklists). v0.3 §15. */
   rowCount: number;
-  /** Drives the 🔒 badge; the server already filters private docs to owners. */
-  private: boolean;
+  /** Grant count (owner excluded). 0 = private → 🔒 badge (§16.2, v0.4). */
+  accessCount: number;
 }
 
 // --- tables (v0.3, PLAN §15) ---
@@ -101,20 +101,25 @@ export interface CreateDocBody {
   kind: DocKind;
   title?: string;
   content?: string;
-  /** 1 = only the owner sees/edits this doc. Owner-only to toggle (B2). */
-  private?: boolean;
   /**
    * kind === 'table' only (v0.3 §15.4): initial column titles, in order.
    * 1..MAX_TABLE_COLUMNS (50) strings; each is trimmed server-side, empty
    * titles are allowed. Absent → the server creates one empty-title column.
    */
   columns?: string[];
+  // v0.4 §16.2.4: no privacy field — every new doc starts private (zero
+  // grants); access is managed via PUT /api/docs/:id/access.
 }
 
 export interface UpdateDocBody {
   title?: string;
   content?: string;
-  private?: boolean;
+}
+
+/** PUT /api/docs/:id/access (v0.4 §16.3) — full replacement of the grant
+ *  set; owner-only. Duplicates are deduped server-side (set semantics). */
+export interface SetAccessBody {
+  userIds: string[];
 }
 
 export interface CreateItemBody {

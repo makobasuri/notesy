@@ -756,6 +756,54 @@ run on a migrated DB**; a code rollback requires restoring that backup
 (§16.10). The live DB migrates automatically (v2→v3) on that first start;
 the dry-run above is the evidence it is safe.
 
+## v0.4 A3 — Sharing dialog (client) (PLAN §16.6, §16.8)
+
+**Status: implemented 2026-12-27; gate GA3 pending (user — manual phone
+round-trip).** User go: "can you go on with A3" (2026-12-27). Client-only
+batch on A1's menu machinery + A2's access API:
+
+- `src/client/main.ts` —
+  - `currentDoc: Doc | null` module state: reset at the top of every
+    `render()` and in its catch, set in `docView` after a successful fetch,
+    cleared in `runLogout` (§16.6 current-doc state).
+  - `syncSharingMenuItem()` — the burger menu's **Sharing** item
+    (`.menu-item[data-action="sharing"]`) exists only while an owned doc is
+    open (P-A4: grantees never see it; server 403 is the backstop). The menu
+    is persistent DOM (A1 revision), so the item is synced in/out on every
+    `currentDoc` change and **prepended** (goes first, §16.6).
+  - `openAccessDialog()` — themed `<dialog>` + `showModal()` copied from
+    `confirmDialog` (Escape/backdrop cancel, focus trap, Save focused on
+    open). Title "Sharing" + muted doc-title line + helper text; checklist
+    from `GET /api/users` excluding the owner, one `.access-row` checkbox per
+    user pre-checked from `doc.accessUserIds`, scrollable (`max-height: 50vh`
+    via CSS). **P-A7:** a failed users fetch → `reportError` only, the dialog
+    never opens (an empty-but-working checklist would mass-revoke). Save:
+    unchanged set → silent close; offline → `queueIfOffline('PUT', …)` +
+    toast "Access queued — syncs when online"; online →
+    `markOwnMutation('doc:<id>')` (echo suppressed — no view rebuild under
+    the dialog) → `api.setDocAccess` → `currentDoc` updated from the
+    response, toast "Access saved", close. Server error → the message lands
+    in `.access-error` (`role="alert"`) and **the dialog stays open**
+    (login-form precedent — retry without redoing the checklist; a stale-doc
+    404 self-heals on the next resync, §16.10). DOM contract per §16.6.
+- `src/client/api.ts` — `listUsers()` + `setDocAccess(docId, userIds)`
+  (PUT `/api/docs/:id/access`), same thin-wrapper pattern.
+- `src/client/outbox.ts` + `queueIfOffline` — method union widened with
+  `'PUT'` (P-A6); `flushOutbox` is method-generic, existing entries
+  unaffected.
+- `public/styles.css` — `.access-dialog`/`.access-card`/`.access-list`/
+  `.access-row`/`.access-check`/`.access-error`/`.access-actions` from the
+  existing `:root` tokens (same chrome + `confirm-in` animation as the
+  confirm dialog); 44 px rows/buttons; no inline styles.
+- `public/sw.js` — CACHE `notesy-shell-v8` (shell changed).
+
+Verify: `npm run check` exit 0 — 63/63 tests (no test changes: A3 is
+client-only, UI stays manual per §9/P9); `npm run e2e` exit 0 — 9/9 (access
+e2e lands in A5 per §16.7). Manual GA3 protocol (user, phone): owner doc →
+burger → Sharing → checklist pre-checked → Save → toast; unchanged set
+closes silently; non-owners/list view show no Sharing item; Escape/backdrop
+cancel writes nothing; 390 px usable; two-browser save/revoke round-trip.
+
 ## Read first
 
 1. `PLAN.md` — architecture, API contract, batch plan, decision status (§13).

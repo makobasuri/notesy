@@ -11,7 +11,7 @@
 
 export interface OutboxEntry {
   id: string;
-  method: 'POST' | 'PATCH' | 'DELETE';
+  method: 'POST' | 'PATCH' | 'DELETE' | 'PUT'; // v0.4 A3: PUT — queued access changes (PLAN §16.6)
   path: string;
   body: unknown | null;
   createdAt: number;

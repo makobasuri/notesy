@@ -499,6 +499,64 @@ html, body {
   to { opacity: 1; transform: none; }
 }
 
+/* --- Sharing dialog (v0.4 A3, PLAN §16.6) — themed <dialog>, same chrome as
+   the confirm dialog; the checklist scrolls for households that outgrow one
+   screen. Tokens only — no inline styles (CSP style-src 'self'). --- */
+.access-dialog {
+  border: none;
+  padding: 0;
+  background: transparent;
+  max-width: min(92vw, 24rem);
+  color: var(--text);
+}
+.access-dialog::backdrop { background: rgb(0 0 0 / 0.55); }
+.access-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 10px 34px rgb(0 0 0 / 0.5);
+  padding: 18px 18px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.access-title { margin: 0; font-size: 1.1rem; }
+.access-doc-title {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+.access-help { margin: 0; color: var(--muted); font-size: 0.9rem; line-height: 1.45; }
+.access-list {
+  max-height: 50vh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px;
+}
+.access-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px; /* tap-target rule */
+  padding: 0 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.access-row:hover { background: var(--panel-2); }
+.access-check { width: 18px; height: 18px; accent-color: var(--accent); flex: none; }
+.access-error { margin: 0; color: var(--danger); font-size: 0.9rem; }
+.access-error:empty { display: none; } /* role="alert" stays in the DOM, empty when hidden */
+.access-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.access-actions .btn { min-height: 44px; }
+@media (prefers-reduced-motion: no-preference) {
+  .access-dialog[open] .access-card { animation: confirm-in 150ms ease-out; }
+}
+
 /* --- tables (v0.3, PLAN §15) — design tokens only, no inline styles
    (CSP style-src 'self' blocks style attributes) --- */
 

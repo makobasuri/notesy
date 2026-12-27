@@ -33,6 +33,10 @@ const connEl = document.querySelector<HTMLElement>('#conn')!;
 
 /** Session user, resolved at boot via GET /api/me (null -> login screen). */
 let currentUser: User | null = null;
+/** v0.4 A3 (PLAN §16.6): the doc currently open, for the burger menu's
+ *  Sharing item + the access dialog's initial checklist. Reset at the top of
+ *  every render() and in its catch; set in docView after a successful fetch. */
+let currentDoc: Doc | null = null;
 
 /** Live event stream (B3); only connected while signed in. */
 let eventStream: EventStream | null = null;
@@ -190,7 +194,7 @@ const confirmDialog = (
  * the best-effort signal (P6) — the airplane-mode device test is this path.
  */
 const queueIfOffline = (
-  method: 'POST' | 'PATCH' | 'DELETE',
+  method: 'POST' | 'PATCH' | 'DELETE' | 'PUT', // v0.4 A3: PUT — queued access changes (PLAN §16.6)
   path: string,
   body: unknown | null,
 ): boolean => {
@@ -304,6 +308,8 @@ const saveDocField = (docId: string, field: 'title' | 'content', value: string):
 
 const render = async (): Promise<void> => {
   if (!currentUser) return renderLogin();
+  currentDoc = null; // v0.4 A3: reset per render; docView sets it after a successful fetch
+  syncSharingMenuItem();
   const route = parseRoute();
   try {
     const view =
@@ -313,6 +319,8 @@ const render = async (): Promise<void> => {
     appRoot.append(view);
     restoreFocus(focus);
   } catch (err) {
+    currentDoc = null; // v0.4 A3: a failed view is not "an owned doc is open"
+    syncSharingMenuItem();
     appRoot.replaceChildren(
       element('p', { class: 'error' }, `Could not load: ${(err as Error).message}`),
     );
@@ -457,6 +465,8 @@ const docView = async (id: string): Promise<HTMLElement> => {
   // items call above returns [] for tables and goes unused (keeping it is
   // what preserves B8's parallel pair for notes/checklists).
   const [doc, items] = await Promise.all([api.getDoc(id), api.listItems(id)]);
+  currentDoc = doc; // v0.4 A3: the Sharing item + dialog read this (PLAN §16.6)
+  syncSharingMenuItem();
   const saveField = (field: 'title' | 'content') =>
     debounce((value: string): void => saveDocField(doc.id, field, value), 500);
 
@@ -1889,12 +1899,160 @@ const onMenuKeydown = (ev: KeyboardEvent): void => {
   if (ev.key === 'Escape') setMenuOpen(false);
 };
 
+/**
+ * Sharing menu item (v0.4 A3, PLAN §16.6 / P-A4): present only while an owned
+ * doc is open — grantees never see it (the server 403 is the backstop). The
+ * menu lives in the DOM from renderUserArea on (A1 revision), so the item is
+ * synced in/out here whenever currentDoc changes instead of rebuilding.
+ */
+const syncSharingMenuItem = (): void => {
+  const menu = userArea.querySelector('.burger-menu');
+  if (!menu) return;
+  const owned =
+    !!currentUser && !!currentDoc && currentDoc.ownerId === currentUser.id;
+  const existing = menu.querySelector<HTMLButtonElement>(
+    '.menu-item[data-action="sharing"]',
+  );
+  if (owned && !existing) {
+    const item = element(
+      'button',
+      {
+        class: 'menu-item', role: 'menuitem', type: 'button',
+        'data-action': 'sharing',
+      },
+      'Sharing',
+    );
+    item.addEventListener('click', () => {
+      setMenuOpen(false);
+      void openAccessDialog();
+    });
+    menu.prepend(item); // A3: the sharing item goes first (§16.6)
+  } else if (!owned && existing) {
+    existing.remove();
+  }
+};
+
+/**
+ * Access dialog — "Sharing" (v0.4 A3, PLAN §16.6). Themed <dialog> +
+ * showModal() like confirmDialog/tableSetupDialog (Escape + backdrop click =
+ * cancel; focus trap for free). Checklist fed by GET /api/users, owner
+ * excluded, pre-checked from doc.accessUserIds. P-A7: when the users fetch
+ * fails the dialog does NOT open — an empty-but-rendered checklist with a
+ * working Save would mass-revoke everyone.
+ */
+const openAccessDialog = async (): Promise<void> => {
+  const doc = currentDoc;
+  if (!doc) return;
+  let users: User[];
+  try {
+    users = await api.listUsers();
+  } catch (err) {
+    reportError('Sharing', err); // toast + console; no dialog (P-A7)
+    return;
+  }
+  const dialog = element('dialog', { class: 'access-dialog' });
+  const list = element('div', { class: 'access-list' });
+  const checks = new Map<string, HTMLInputElement>();
+  for (const user of users) {
+    if (user.id === doc.ownerId) continue; // the owner always has access (§16.2)
+    const check = element('input', { class: 'access-check', type: 'checkbox' });
+    check.checked = doc.accessUserIds.includes(user.id);
+    checks.set(user.id, check);
+    list.append(
+      element(
+        'label',
+        { class: 'access-row', 'data-user-id': user.id },
+        check,
+        element('span', {}, user.username),
+      ),
+    );
+  }
+  const errorEl = element('p', { class: 'access-error', role: 'alert' });
+  const saveButton = element(
+    'button', { class: 'btn btn-accent btn-save', type: 'button' }, 'Save',
+  );
+  const cancelButton = element(
+    'button', { class: 'btn btn-ghost btn-cancel', type: 'button' }, 'Cancel',
+  );
+  const close = (): void => {
+    dialog.close();
+    dialog.remove();
+  };
+  cancelButton.addEventListener('click', close);
+  // Escape fires the native 'cancel' event; a click landing on the dialog
+  // element itself is a backdrop click (the card swallows the inside).
+  dialog.addEventListener('cancel', (ev) => {
+    ev.preventDefault();
+    close();
+  });
+  dialog.addEventListener('click', (ev) => {
+    if (ev.target === dialog) close();
+  });
+  saveButton.addEventListener('click', () => {
+    const userIds = [...checks]
+      .filter(([, check]) => check.checked)
+      .map(([id]) => id);
+    const unchanged =
+      userIds.length === doc.accessUserIds.length &&
+      userIds.every((id) => doc.accessUserIds.includes(id));
+    if (unchanged) {
+      close(); // silent no-op (P-A7)
+      return;
+    }
+    if (
+      queueIfOffline('PUT', `/api/docs/${encodeURIComponent(doc.id)}/access`, {
+        userIds,
+      })
+    ) {
+      toast('Access queued — syncs when online');
+      close();
+      return;
+    }
+    markOwnMutation(`doc:${doc.id}`); // suppress the doc.upsert echo — no view rebuild under the dialog
+    saveButton.disabled = true;
+    void api
+      .setDocAccess(doc.id, userIds)
+      .then((updated) => {
+        currentDoc = updated;
+        toast('Access saved');
+        close();
+      })
+      .catch((err) => {
+        // Keep the dialog open (login-form precedent) — retry without redoing
+        // the checklist. A stale-doc 404 lands here too; the next resync
+        // clears currentDoc (§16.10).
+        errorEl.textContent = (err as Error).message;
+        saveButton.disabled = false;
+      });
+  });
+  dialog.append(
+    element(
+      'div',
+      { class: 'access-card' },
+      element('h2', { class: 'access-title' }, 'Sharing'),
+      element('p', { class: 'access-doc-title' }, doc.title),
+      element(
+        'p',
+        { class: 'access-help' },
+        'You always have access to this document. Choose who else can view and edit it.',
+      ),
+      list,
+      errorEl,
+      element('div', { class: 'access-actions' }, cancelButton, saveButton),
+    ),
+  );
+  document.body.append(dialog);
+  dialog.showModal();
+  saveButton.focus();
+};
+
 /** The logout flow (B2), moved verbatim into the burger menu (A1). */
 const runLogout = (): void => {
   void api
     .logout()
     .then(() => {
       currentUser = null;
+      currentDoc = null; // v0.4 A3: no doc is open after logout
       eventStream?.close();
       eventStream = null;
       pendingAdds.clear();
@@ -1942,13 +2100,15 @@ const renderUserArea = (): void => {
     setMenuOpen(false);
     runLogout();
   });
-  // A3: the sharing item goes first.
+  // A3: the sharing item goes first — synced in by syncSharingMenuItem()
+  // below whenever currentDoc says an owned doc is open.
   const menu = element('div', { class: 'burger-menu', role: 'menu' }, logoutItem);
   userArea.append(
     element('span', { class: 'user-name' }, profileIcon(), currentUser.username),
     burger,
     menu,
   );
+  syncSharingMenuItem();
 };
 
 const loginView = (): HTMLElement => {

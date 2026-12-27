@@ -109,4 +109,12 @@ export const api = {
     request<void>(`/api/table-rows/${encodeURIComponent(rowId)}`, {
       method: 'DELETE',
     }),
+  // --- sharing (v0.4 A3, PLAN §16.6) — thin fetch wrappers, same pattern ---
+  listUsers: () => request<User[]>('/api/users'),
+  /** Full-replace of the grant set; owner-only (server 403 is the backstop). */
+  setDocAccess: (docId: string, userIds: string[]) =>
+    request<Doc>(`/api/docs/${encodeURIComponent(docId)}/access`, {
+      method: 'PUT',
+      body: JSON.stringify({ userIds }),
+    }),
 };

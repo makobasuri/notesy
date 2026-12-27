@@ -807,7 +807,8 @@ cancel writes nothing; 390 px usable; two-browser save/revoke round-trip.
 
 ## v0.4 A4 — Pinned documents (full stack) (PLAN §16.12, §16.8)
 
-**Status: implemented 2026-12-27; gate GA4 pending (reviewer).** User go:
+**Status: implemented 2026-12-27; gate GA4 passed 2026-12-27 (user: "ok,
+looks good, lets go with A5").** User go for A4:
 "ok, looks fine, can we go do A4" (2026-12-27). Per-user pins (P-A10), viewer-local, no SSE:
 
 - `src/shared/types.ts` — `DocSummary.pinned: boolean` (per viewer). `Doc`
@@ -851,6 +852,67 @@ directions; no session → 401; grantee can pin a shared doc; doc-delete and
 
 Verify: `npm run check` exit 0 — **69/69** tests (63 + 6 pin); `npm run e2e`
 exit 0 — 9/9 (pin e2e `e2e/pin.spec.ts` lands in A5 per §16.12).
+
+## v0.4 A5 — e2e + docs wrap-up (PLAN §16.7, §16.8)
+
+**Status: implemented 2026-12-27; gate GA5 pending (reviewer + user device
+acceptance).** The v0.4 client batches A1–A4 are done; this closes the loop
+with two-user e2e coverage and the README rewrite:
+
+- `scripts/e2e-server.mjs` — seeds a SECOND account `e2e2` /
+  `e2e2-password` (USERS array; the two-user specs need it).
+- `e2e/fixtures.ts` — the forced-online init script is a shared const
+  (`forceOnlineScript`) so `page` and `page2` can't drift; new **`page2`
+  fixture**: a second browser context (own cookies → second signed-in user)
+  with the same script, closed after use.
+- `e2e/helpers.ts` — `login(page, {username, password})` parameterized
+  (default `e2e` — existing callers unchanged); `openSharing(page)` (burger
+  → Sharing item); `saveAccess(page, username, grant)` (check/uncheck the
+  user's row in the open dialog → Save → wait the "Access saved" toast —
+  `.last()`, because a previous Save's toast may still be on screen).
+- **NEW `e2e/access.spec.ts`** (5 tests, §16.7 list): private-on-creation
+  (🔒 badge + invisible to e2e2 + direct `#/doc/<id>` → error view,
+  404-never-403); grant → grantee sees the doc, adds a checklist item,
+  persists across reload; revoke → grantee loses the doc (list + direct URL);
+  grantee's burger has NO Sharing item (P-A4) but keeps Log out; Log out
+  lives in the burger (A1).
+- **NEW `e2e/pin.spec.ts`** (2 tests, §16.12 cases): pin floats a doc ahead
+  of a newer one + 📌 badge + reload persistence + unpin restores the order
+  (menu label flips Pin → Unpin); per-user isolation (P-A10) — a doc shared
+  with e2e2 keeps e2e2's list order AND badge-free state while e2e pins it.
+  Spec docs are name-filtered (`PinA|PinB`, `IsoA|IsoC`) because the scratch
+  server is shared across specs in a run.
+- **Test-only hardening of the table gesture helpers** (pre-existing race,
+  not an A5 regression — proven by failing smoke+table runs WITHOUT the new
+  specs): `addRow` retries a SWALLOWED click, detected via the NETWORK
+  (`waitForResponse` POST `…/table/rows`) — a landed click always fires the
+  POST even when rendering stalls, so no double-create; non-OK responses
+  throw immediately; 15 s count wait. `setCell` retries a swallowed cell tap
+  (the editor opens locally; the app's single-editor guard makes the retry a
+  no-op if it races). Earlier DOM-based detection (temp-row visibility) was
+  abandoned: under host memory pressure a landed click's temp row can be
+  missed → retry → duplicate rows.
+- `playwright.config.ts` — header comment only (policy now tables + access +
+  pin).
+- `README.md` — status line → v0.4; new **Sharing (v0.4)** section (private
+  on creation, grant/revoke via burger → Sharing, owner-only, household
+  RW trust, offline queuing, pre-v0.4 docs stay shared after migration);
+  new **Pinned documents (v0.4)** section; **back-up-before-upgrade** notes
+  for v0.3 (kept) and v0.4 (`doc_acl`/`user_pins` added, old `private`
+  column dropped — old code can't run on a migrated DB); Scripts + Layout
+  rows updated.
+- `PLAN.md` — untouched: §16.11 decisions all confirmed already; P-A11
+  (badge + within-group order) shipped provisionally without objection.
+
+**Verification:** `npm run check` exit 0 — 69/69; `npm run e2e` exit 0 —
+**16/16** (multiple green runs at ~25 s). CAVEAT: the sandbox host ran under
+memory pressure (~28.3/31.9 GB used by processes outside this sandbox) during
+A5 verification; under that pressure the table specs intermittently exceeded
+their 30 s test timeouts (gestures stretched, runs 1.0–1.8 min) — the same
+known §15.9 "e2e flakiness (timing)" class, environmental, and it also hit
+runs WITHOUT the A5 specs. Green on a calm host; if a future run fails only
+table specs with timeout-shaped errors, check host load before suspecting
+the code.
 
 ## Read first
 

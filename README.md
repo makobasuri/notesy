@@ -4,8 +4,9 @@ Simple, self-hosted notes, checklists + tables with real-time sync across device
 PWA-installable on Android without an app store. Dark UI. Node + TypeScript,
 SQLite storage — the whole app state is one database file.
 
-**Status:** v0.1.0 — feature-complete (see [PLAN.md](PLAN.md) for the
-architecture and batch history, [HANDOFF.md](HANDOFF.md) for current state).
+**Status:** v0.4 — per-document access control (Sharing), pinned documents,
+tables, real-time sync. See [PLAN.md](PLAN.md) for the architecture and batch
+history, [HANDOFF.md](HANDOFF.md) for current state.
 
 ## Quickstart
 
@@ -41,6 +42,31 @@ of columns (1–50, your titles) and rows.
 - On phones (≤640 px wide) tables with more than 3 columns switch to
   stacked **cards** — one card per row, each field labelled.
 - Works offline like the rest: mutations queue and replay in order.
+
+## Sharing (v0.4)
+
+Every new document is **private to its owner** — the 🔒 badge on a list card
+means just you. Accounts are CLI-created (household trust model), and each
+person only ever sees the documents they own or were granted.
+
+- **Grant access:** open the document → burger menu (☰, top right) →
+  **Sharing** → tick the people who should get in → **Save**. The Sharing
+  item is owner-only; grantees get full read/write (they can even delete the
+  document — household trust, no per-grantee permissions).
+- **Revoke:** the same dialog, untick and Save. The grantee loses the
+  document on their next load; a stale tab finds out via the error view.
+- **Offline:** access changes queue in the outbox like any other mutation
+  and replay when you're back online.
+- **Upgrading from before v0.4:** documents created before the access model
+  landed stay readable by everyone in the household (the migration granted
+  them to all users) — restrict them via Sharing if you want.
+
+## Pinned documents (v0.4)
+
+Pin the documents you use daily: open the doc → burger menu → **Pin**. Pinned
+documents float to the top of *your* list with a 📌 badge, sorted by
+recency within the group. Pins are per-user — a pin never affects anyone
+else's list. Unpin the same way. Offline pinning queues and replays too.
 
 ## Running with Docker
 
@@ -114,6 +140,11 @@ allowed). The migration is transactional — a failure rolls back completely —
 and covered by tests plus a dry-run against a copy of a live database, but
 a backup turns any worst case into a non-event.
 
+**Before upgrading to v0.4:** back up `data/` first. v0.4 adds the access
+model (`doc_acl`, `user_pins`) and drops the old `private` column — old code
+cannot run on a migrated database. Same transactional-migration safety story
+as v0.3, plus tests; the backup just makes it a non-event.
+
 ## Configuration
 
 Copy `.env.example` to `.env` (gitignored) to override defaults:
@@ -133,7 +164,7 @@ Copy `.env.example` to `.env` (gitignored) to override defaults:
 | `npm run dev` | tsc watch + server watch |
 | `npm start` | run compiled server (build first) |
 | `npm test` | run compiled tests in `dist/test/` |
-| `npm run e2e` | build + Playwright e2e suite (table feature; starts its own scratch server on :3799, fresh DB per run) |
+| `npm run e2e` | build + Playwright e2e suite (tables, sharing, pinning; starts its own scratch server on :3799 with two seeded users, fresh DB per run) |
 | `npm run e2e:install` | one-time Playwright Chromium download (needed before the first `npm run e2e`) |
 | `npm run add-user -- <name>` | create account / `--reset-password` |
 | `npm run list-users` | list accounts (username + created date) |
@@ -165,7 +196,7 @@ scripts/      dev loop + deterministic PNG icon generator
 Dockerfile    multi-stage image build (see "Running with Docker")
 compose.yaml  stack definition: ./data bind-mount, loopback :3717
 test/         node:test API contract tests
-e2e/          Playwright specs — table feature only (npm run e2e)
+e2e/          Playwright specs — tables, sharing, pinning (npm run e2e)
 data/         SQLite DB + secret (gitignored)
 ```
 

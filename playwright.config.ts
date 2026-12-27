@@ -1,14 +1,16 @@
 /**
- * Playwright e2e config (v0.3, PLAN §15.6).
+ * Playwright e2e config (v0.3, PLAN §15.6; extended v0.4 A5).
  *
- * Policy: e2e tests cover the TABLE feature only (user decision 2026-12-25 —
- * "just for the new feature"); existing features stay manual per PLAN §9.
- * `npm run check` deliberately does NOT include e2e (keeps the factory gate
- * light and browser-free); run `npm run e2e` separately.
+ * Policy: e2e covers the table feature plus the v0.4 access-control and
+ * pinning flows (PLAN §16.7/§16.12 — the two-user specs need the `page2`
+ * fixture); everything else stays manual per PLAN §9. `npm run check`
+ * deliberately does NOT include e2e (keeps the factory gate light and
+ * browser-free); run `npm run e2e` separately.
  *
  * The webServer starts scripts/e2e-server.mjs: a scratch SQLite DB
- * (data/e2e.db, recreated on every start) with a seeded `e2e` user and a
- * throwaway session secret. Real data/notesy.db is never touched.
+ * (data/e2e.db, recreated on every start) with the seeded `e2e` + `e2e2`
+ * users and a throwaway session secret. Real data/notesy.db is never
+ * touched.
  */
 import { defineConfig, devices } from '@playwright/test';
 

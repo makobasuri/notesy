@@ -4,7 +4,9 @@
  *
  * Differences from src/server/main.ts (the real entrypoint):
  *  - fresh scratch DB on every start (data/e2e.db + wal/shm removed first),
- *  - a seeded `e2e` user (password `e2e-password`) — specs log in with it,
+ *  - seeded users `e2e` (password `e2e-password`) and — v0.4 A5, PLAN §16.7
+ *    — `e2e2` (`e2e2-password`), the second account the sharing/pin specs
+ *    need for the two-user round-trips,
  *  - a throwaway in-code session secret (never touches data/secret).
  *
  * Requires `npm run build` first (imports the compiled dist/). The `e2e`
@@ -18,16 +20,21 @@ import { newSalt, hashPassword } from '../dist/src/server/auth.js';
 
 const PORT = Number(process.env.NOTESY_PORT ?? 3799);
 const DB_PATH = process.env.NOTESY_DB ?? 'data/e2e.db';
-const USER = 'e2e';
-const PASSWORD = 'e2e-password';
+// v0.4 A5 (PLAN §16.7): the sharing/pin specs need a second account.
+const USERS = [
+  { username: 'e2e', password: 'e2e-password' },
+  { username: 'e2e2', password: 'e2e2-password' },
+];
 
 // Fresh scratch DB every run: a stale file would make tests non-deterministic.
 for (const suffix of ['', '-wal', '-shm']) rmSync(`${DB_PATH}${suffix}`, { force: true });
 
 const db = openDb(DB_PATH);
-if (!findUserByUsername(db, USER)) {
-  const salt = newSalt();
-  createUser(db, { username: USER, pwHash: hashPassword(PASSWORD, salt), pwSalt: salt });
+for (const { username, password } of USERS) {
+  if (!findUserByUsername(db, username)) {
+    const salt = newSalt();
+    createUser(db, { username, pwHash: hashPassword(password, salt), pwSalt: salt });
+  }
 }
 
 const app = buildApp({

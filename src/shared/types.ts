@@ -46,6 +46,8 @@ export interface DocSummary {
   rowCount: number;
   /** Grant count (owner excluded). 0 = private → 🔒 badge (§16.2, v0.4). */
   accessCount: number;
+  /** Per viewer (P-A10, §16.12): true → 📌 badge + list order (pinned group first). */
+  pinned: boolean;
 }
 
 // --- tables (v0.3, PLAN §15) ---

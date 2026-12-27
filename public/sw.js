@@ -14,7 +14,7 @@
  * network-first refreshes cached responses on every online load anyway.
  */
 
-const CACHE = 'notesy-shell-v8'; // v8: v0.4 A3 Sharing dialog — main.ts/styles.css changed (2026-12-27)
+const CACHE = 'notesy-shell-v9'; // v9: v0.4 A4 pinned documents — main.ts/styles.css changed (2026-12-27)
 
 const SHELL = [
   '/',

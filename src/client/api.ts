@@ -117,4 +117,14 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ userIds }),
     }),
+  // --- pins (v0.4 A4, PLAN §16.12) — per-user, no SSE; 204 both directions ---
+  listPins: () => request<string[]>('/api/pins'),
+  pinDoc: (docId: string) =>
+    request<void>(`/api/docs/${encodeURIComponent(docId)}/pin`, {
+      method: 'POST',
+    }),
+  unpinDoc: (docId: string) =>
+    request<void>(`/api/docs/${encodeURIComponent(docId)}/pin`, {
+      method: 'DELETE',
+    }),
 };

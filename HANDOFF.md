@@ -758,8 +758,9 @@ the dry-run above is the evidence it is safe.
 
 ## v0.4 A3 — Sharing dialog (client) (PLAN §16.6, §16.8)
 
-**Status: implemented 2026-12-27; gate GA3 pending (user — manual phone
-round-trip).** User go: "can you go on with A3" (2026-12-27). Client-only
+**Status: implemented 2026-12-27; gate GA3 passed 2026-12-27 (user: "ok,
+looks fine" — the phone round-trip detail folds into the A5 device
+acceptance).** User go: "can you go on with A3" (2026-12-27). Client-only
 batch on A1's menu machinery + A2's access API:
 
 - `src/client/main.ts` —
@@ -803,6 +804,53 @@ e2e lands in A5 per §16.7). Manual GA3 protocol (user, phone): owner doc →
 burger → Sharing → checklist pre-checked → Save → toast; unchanged set
 closes silently; non-owners/list view show no Sharing item; Escape/backdrop
 cancel writes nothing; 390 px usable; two-browser save/revoke round-trip.
+
+## v0.4 A4 — Pinned documents (full stack) (PLAN §16.12, §16.8)
+
+**Status: implemented 2026-12-27; gate GA4 pending (reviewer).** User go:
+"ok, looks fine, can we go do A4" (2026-12-27). Per-user pins (P-A10), viewer-local, no SSE:
+
+- `src/shared/types.ts` — `DocSummary.pinned: boolean` (per viewer). `Doc`
+  unchanged (pin state rides on the list + `GET /api/pins`).
+- `src/server/db.ts` — `user_pins(user_id, doc_id, created_at)` in
+  `SCHEMA_SQL` (`IF NOT EXISTS`, doc_id index; PK prefix covers delete-user).
+  **Additive — no migration, no version bump, v3 stays v3** (same precedent
+  as the v0.3 tables); existing DBs pick the table up on the next `openDb`.
+  `pinDoc` (INSERT OR IGNORE), `unpinDoc` (changed-rows), `listPinnedDocIds`;
+  `listDocs`: `LEFT JOIN user_pins` for the `pinned` flag +
+  `ORDER BY (pinned ? 0 : 1), updated_at DESC` — pinned group first,
+  `updated_at DESC` within both groups (P-A11).
+- `src/server/app.ts` — **GET /api/pins** (`string[]`); **POST/DELETE
+  /api/docs/:id/pin** (204 both ways; idempotent; inaccessible/missing → 404
+  per §5.3 — the route gate is `canAccessDoc`, so grantees can pin too:
+  pinning is personal organization, not a permission act). No `hub.publish`.
+- `src/client/main.ts` — `currentDocPinned` state (reset with `currentDoc`
+  in `render()` + catch + logout; set in `docView` from `api.listPins()`
+  added to the existing `Promise.all` — no extra round-trip). The Sharing
+  sync became `syncDocMenuItems()`: **Pin/Unpin** item
+  (`.menu-item[data-action="pin"]`, label from `currentDocPinned`) for ANY
+  accessible doc, between Sharing and Log out. Click →
+  `queueIfOffline('POST'|'DELETE', …/pin)` offline → toast "Pin/Unpin queued
+  — syncs when online"; online → flip state on success, **no toast** (the
+  next-open label is the feedback, §16.12), error → `reportError`, state
+  unchanged. `docCard`: 📌 `badge-pin` (title "Pinned") when `doc.pinned`,
+  alongside 🔒 (a doc can be both, P-A11).
+- `src/client/api.ts` — `listPins()`, `pinDoc(docId)`, `unpinDoc(docId)`.
+- `public/styles.css` — `.badge-pin` (same borderless-glyph treatment as
+  `.badge-private`).
+- `public/sw.js` — CACHE `notesy-shell-v9` (shell changed).
+
+**Tests:** new `test/pin.test.ts` (6) — pin floats a doc ahead of a more
+recently updated one + within-group `updated_at DESC` (deterministic via
+direct `updated_at` writes — creation-time ties would be flaky); per-user
+isolation (alice's pin invisible to bob's list + flags + `/api/pins`);
+double-pin idempotent; unpin-when-unpinned 204; inaccessible → 404 both
+directions; no session → 401; grantee can pin a shared doc; doc-delete and
+`deleteUser` cascades. Mechanical ripple: none — no test asserted the exact
+`DocSummary` shape.
+
+Verify: `npm run check` exit 0 — **69/69** tests (63 + 6 pin); `npm run e2e`
+exit 0 — 9/9 (pin e2e `e2e/pin.spec.ts` lands in A5 per §16.12).
 
 ## Read first
 

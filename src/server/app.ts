@@ -420,6 +420,27 @@ export function buildApp(deps: AppDeps): Hono<AppEnv> {
     return store.deleteDoc(db, docId) ? c.body(null, 204) : notFound(c);
   });
 
+  // v0.4 A4 (PLAN §16.12): pins — per-user viewer-local state (P-A10). No
+  // SSE publish; pinning is personal organization, not a permission act:
+  // any accessible doc (owner or grantee) can be pinned; inaccessible → 404.
+  app.get('/api/pins', (c) =>
+    c.json(store.listPinnedDocIds(db, c.get('user').id)),
+  );
+
+  app.post('/api/docs/:id/pin', (c) => {
+    const docId = c.req.param('id');
+    if (!canAccessDoc(store.getDoc(db, docId), c.get('user').id)) return notFound(c);
+    store.pinDoc(db, docId, c.get('user').id); // idempotent (INSERT OR IGNORE)
+    return c.body(null, 204);
+  });
+
+  app.delete('/api/docs/:id/pin', (c) => {
+    const docId = c.req.param('id');
+    if (!canAccessDoc(store.getDoc(db, docId), c.get('user').id)) return notFound(c);
+    store.unpinDoc(db, docId, c.get('user').id); // 204 even when not pinned
+    return c.body(null, 204);
+  });
+
   // --- items (visibility via the parent doc) ---
 
   app.get('/api/docs/:id/items', (c) => {

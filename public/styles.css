@@ -313,6 +313,8 @@ html, body {
 /* v0.3 §15.2: table cards — accent-2 tone, styled like the other kind badges */
 .badge-table { color: var(--accent-2); }
 .badge-private { border-color: transparent; padding: 2px 4px; }
+/* v0.4 A4 §16.12/P-A11: 📌 badge like the 🔒 — no border, just the glyph */
+.badge-pin { border-color: transparent; padding: 2px 4px; }
 
 .empty { color: var(--muted); text-align: center; padding: 40px 0; }
 .error { color: var(--danger); }

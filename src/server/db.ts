@@ -53,6 +53,7 @@ interface DocListRow {
   done_count: number;
   row_count: number;
   access_count: number;
+  pinned: number;
 }
 
 /**
@@ -219,6 +220,17 @@ const SCHEMA_SQL = `
     PRIMARY KEY (doc_id, user_id)
   );
   CREATE INDEX IF NOT EXISTS idx_doc_access_user ON doc_access(user_id);
+  -- v0.4 pins (PLAN §16.12, batch A4): per-user, viewer-local organization.
+  -- Additive — NO migration, v3 stays v3 (same precedent as the v0.3 tables).
+  -- The doc_id index keeps the delete-doc FK cascade a lookup; the PK prefix
+  -- covers delete-user.
+  CREATE TABLE IF NOT EXISTS user_pins (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    doc_id TEXT NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, doc_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_user_pins_doc ON user_pins(doc_id);
 `;
 
 /**
@@ -416,34 +428,74 @@ export const deleteUser = (db: Db, id: string): { deletedDocs: number } | null =
  * Docs visible to `viewerId` (v0.4 §16.2 ACL): owned docs plus docs with a
  * doc_access grant for the viewer. Enforced here so no route can forget it
  * (404-never-403, §5.3). `access_count` drives the 🔒 badge (0 = private).
+ * v0.4 A4 (§16.12): the user_pins LEFT JOIN carries the per-viewer `pinned`
+ * flag; the pinned group floats first, `updated_at DESC` within both groups
+ * (P-A11).
  */
 const LIST_DOCS_SQL = `
   SELECT d.id, d.kind, d.title, d.updated_at, u.username AS owner_name,
          (SELECT COUNT(*) FROM items i WHERE i.doc_id = d.id) AS item_count,
          (SELECT COUNT(*) FROM items i WHERE i.doc_id = d.id AND i.done = 1) AS done_count,
          (SELECT COUNT(*) FROM table_rows r WHERE r.doc_id = d.id) AS row_count,
-         (SELECT COUNT(*) FROM doc_access da WHERE da.doc_id = d.id) AS access_count
+         (SELECT COUNT(*) FROM doc_access da WHERE da.doc_id = d.id) AS access_count,
+         (CASE WHEN p.user_id IS NOT NULL THEN 1 ELSE 0 END) AS pinned
   FROM docs d
   JOIN users u ON u.id = d.owner_id
+  LEFT JOIN user_pins p ON p.doc_id = d.id AND p.user_id = ?
   WHERE d.owner_id = ?
      OR EXISTS (SELECT 1 FROM doc_access da WHERE da.doc_id = d.id AND da.user_id = ?)
-  ORDER BY d.updated_at DESC
+  ORDER BY (CASE WHEN p.user_id IS NOT NULL THEN 0 ELSE 1 END), d.updated_at DESC
 `;
 
 export const listDocs = (db: Db, viewerId: string): DocSummary[] =>
-  (db.raw.prepare(LIST_DOCS_SQL).all(viewerId, viewerId) as unknown as DocListRow[]).map(
-    (row) => ({
-      id: row.id,
-      kind: toKind(row.kind),
-      title: row.title,
-      ownerName: row.owner_name,
-      updatedAt: Number(row.updated_at),
-      itemCount: Number(row.item_count),
-      doneCount: Number(row.done_count),
-      rowCount: Number(row.row_count),
-      accessCount: Number(row.access_count),
-    }),
-  );
+  (
+    db.raw
+      .prepare(LIST_DOCS_SQL)
+      .all(viewerId, viewerId, viewerId) as unknown as DocListRow[]
+  ).map((row) => ({
+    id: row.id,
+    kind: toKind(row.kind),
+    title: row.title,
+    ownerName: row.owner_name,
+    updatedAt: Number(row.updated_at),
+    itemCount: Number(row.item_count),
+    doneCount: Number(row.done_count),
+    rowCount: Number(row.row_count),
+    accessCount: Number(row.access_count),
+    pinned: Number(row.pinned) === 1,
+  }));
+
+// --- pins (v0.4 A4, PLAN §16.12) ---
+
+/**
+ * Pin a doc for `userId`. Per-user personal organization (P-A10): no SSE
+ * publish — the client updates optimistically and the list refetches on the
+ * next render(). Idempotent (INSERT OR IGNORE); access is the route's gate
+ * (404-never-403), not this function's.
+ */
+export const pinDoc = (db: Db, docId: string, userId: string): void => {
+  db.raw
+    .prepare(
+      'INSERT OR IGNORE INTO user_pins (user_id, doc_id, created_at) VALUES (?, ?, ?)',
+    )
+    .run(userId, docId, Date.now());
+};
+
+/** Unpin; false when the doc was not pinned (the route returns 204 either way). */
+export const unpinDoc = (db: Db, docId: string, userId: string): boolean =>
+  changedRows(
+    db.raw
+      .prepare('DELETE FROM user_pins WHERE doc_id = ? AND user_id = ?')
+      .run(docId, userId),
+  ) > 0;
+
+/** The viewer's pinned doc ids (every pin row; harmless staleness per §16.12). */
+export const listPinnedDocIds = (db: Db, userId: string): string[] =>
+  (
+    db.raw
+      .prepare('SELECT doc_id FROM user_pins WHERE user_id = ?')
+      .all(userId) as unknown as Array<{ doc_id: string }>
+  ).map((row) => row.doc_id);
 
 /**
  * Grantee ids of a doc, owner excluded (the owner never carries a grant row —

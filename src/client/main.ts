@@ -37,6 +37,10 @@ let currentUser: User | null = null;
  *  Sharing item + the access dialog's initial checklist. Reset at the top of
  *  every render() and in its catch; set in docView after a successful fetch. */
 let currentDoc: Doc | null = null;
+/** v0.4 A4 (PLAN §16.12): pin state of the open doc, for the burger menu's
+ *  Pin/Unpin item. Reset alongside currentDoc; set in docView from
+ *  GET /api/pins (rides the existing parallel fetch — no extra round-trip). */
+let currentDocPinned = false;
 
 /** Live event stream (B3); only connected while signed in. */
 let eventStream: EventStream | null = null;
@@ -309,7 +313,8 @@ const saveDocField = (docId: string, field: 'title' | 'content', value: string):
 const render = async (): Promise<void> => {
   if (!currentUser) return renderLogin();
   currentDoc = null; // v0.4 A3: reset per render; docView sets it after a successful fetch
-  syncSharingMenuItem();
+  currentDocPinned = false; // v0.4 A4: reset alongside currentDoc
+  syncDocMenuItems();
   const route = parseRoute();
   try {
     const view =
@@ -320,7 +325,8 @@ const render = async (): Promise<void> => {
     restoreFocus(focus);
   } catch (err) {
     currentDoc = null; // v0.4 A3: a failed view is not "an owned doc is open"
-    syncSharingMenuItem();
+    currentDocPinned = false; // v0.4 A4
+    syncDocMenuItems();
     appRoot.replaceChildren(
       element('p', { class: 'error' }, `Could not load: ${(err as Error).message}`),
     );
@@ -418,9 +424,12 @@ const docCard = (doc: DocSummary): HTMLElement => {
       { class: 'card-meta' },
       element('span', { class: `badge badge-${doc.kind}` }, doc.kind),
       // v0.4 §16.6/P-A8: 🔒 iff zero grants; no "shared with N" hint (cards
-      // stay clean).
+      // stay clean). v0.4 A4 §16.12/P-A11: 📌 when pinned — a doc can be both.
       ...(doc.accessCount === 0
         ? [element('span', { class: 'badge badge-private', title: 'Private — only you' }, '🔒')]
+        : []),
+      ...(doc.pinned
+        ? [element('span', { class: 'badge badge-pin', title: 'Pinned' }, '📌')]
         : []),
       element('span', { class: 'card-author' }, `by ${doc.ownerName}`),
       element('span', {}, meta),
@@ -464,9 +473,14 @@ const docView = async (id: string): Promise<HTMLElement> => {
   // known after getDoc, so the table payload is a second fetch; the parallel
   // items call above returns [] for tables and goes unused (keeping it is
   // what preserves B8's parallel pair for notes/checklists).
-  const [doc, items] = await Promise.all([api.getDoc(id), api.listItems(id)]);
+  const [doc, items, pins] = await Promise.all([
+    api.getDoc(id),
+    api.listItems(id),
+    api.listPins(), // v0.4 A4: rides the parallel fetch — no extra round-trip (§16.12)
+  ]);
   currentDoc = doc; // v0.4 A3: the Sharing item + dialog read this (PLAN §16.6)
-  syncSharingMenuItem();
+  currentDocPinned = pins.includes(doc.id); // v0.4 A4: the Pin item's label
+  syncDocMenuItems();
   const saveField = (field: 'title' | 'content') =>
     debounce((value: string): void => saveDocField(doc.id, field, value), 500);
 
@@ -1900,21 +1914,26 @@ const onMenuKeydown = (ev: KeyboardEvent): void => {
 };
 
 /**
- * Sharing menu item (v0.4 A3, PLAN §16.6 / P-A4): present only while an owned
- * doc is open — grantees never see it (the server 403 is the backstop). The
- * menu lives in the DOM from renderUserArea on (A1 revision), so the item is
- * synced in/out here whenever currentDoc changes instead of rebuilding.
+ * Doc-context menu items (v0.4 A3/A4, PLAN §16.6/§16.12):
+ * - **Sharing** (`.menu-item[data-action="sharing"]`) — only while an owned
+ *   doc is open (P-A4: grantees never see it; the server 403 is the backstop).
+ * - **Pin/Unpin** (`.menu-item[data-action="pin"]`) — for ANY accessible doc
+ *   (pinning is personal organization, not a permission act), label from
+ *   `currentDocPinned`. Order: Sharing, Pin, Log out.
+ * The menu lives in the DOM from renderUserArea on (A1 revision), so the
+ * items are synced in/out here whenever the doc context changes.
  */
-const syncSharingMenuItem = (): void => {
+const syncDocMenuItems = (): void => {
   const menu = userArea.querySelector('.burger-menu');
   if (!menu) return;
+  menu
+    .querySelectorAll('.menu-item[data-action="sharing"], .menu-item[data-action="pin"]')
+    .forEach((el) => el.remove());
+  const wanted: HTMLElement[] = [];
   const owned =
     !!currentUser && !!currentDoc && currentDoc.ownerId === currentUser.id;
-  const existing = menu.querySelector<HTMLButtonElement>(
-    '.menu-item[data-action="sharing"]',
-  );
-  if (owned && !existing) {
-    const item = element(
+  if (owned && currentDoc) {
+    const sharingItem = element(
       'button',
       {
         class: 'menu-item', role: 'menuitem', type: 'button',
@@ -1922,14 +1941,60 @@ const syncSharingMenuItem = (): void => {
       },
       'Sharing',
     );
-    item.addEventListener('click', () => {
+    sharingItem.addEventListener('click', () => {
       setMenuOpen(false);
       void openAccessDialog();
     });
-    menu.prepend(item); // A3: the sharing item goes first (§16.6)
-  } else if (!owned && existing) {
-    existing.remove();
+    wanted.push(sharingItem);
   }
+  if (currentUser && currentDoc) {
+    const pinItem = element(
+      'button',
+      {
+        class: 'menu-item', role: 'menuitem', type: 'button', 'data-action': 'pin',
+      },
+      currentDocPinned ? 'Unpin' : 'Pin',
+    );
+    pinItem.addEventListener('click', () => {
+      setMenuOpen(false);
+      toggleDocPin();
+    });
+    wanted.push(pinItem);
+  }
+  // prepend in reverse → wanted order lands above the Log out item (§16.12).
+  for (const el of wanted.reverse()) menu.prepend(el);
+};
+
+/**
+ * Pin/Unpin the open doc (v0.4 A4, PLAN §16.12). Success flips
+ * `currentDocPinned` with NO toast — the menu item's next-open label is the
+ * feedback (the list badge refreshes on the next list render); error →
+ * reportError, state unchanged. Offline: queued (the widened outbox replays
+ * the POST/DELETE when online).
+ */
+const toggleDocPin = (): void => {
+  const doc = currentDoc;
+  if (!doc) return;
+  const pinning = !currentDocPinned;
+  if (
+    queueIfOffline(
+      pinning ? 'POST' : 'DELETE',
+      `/api/docs/${encodeURIComponent(doc.id)}/pin`,
+      null,
+    )
+  ) {
+    toast(
+      pinning
+        ? 'Pin queued — syncs when online'
+        : 'Unpin queued — syncs when online',
+    );
+    return;
+  }
+  void (pinning ? api.pinDoc(doc.id) : api.unpinDoc(doc.id))
+    .then(() => {
+      currentDocPinned = pinning;
+    })
+    .catch((err) => reportError(pinning ? 'Pin' : 'Unpin', err));
 };
 
 /**
@@ -2053,6 +2118,7 @@ const runLogout = (): void => {
     .then(() => {
       currentUser = null;
       currentDoc = null; // v0.4 A3: no doc is open after logout
+      currentDocPinned = false; // v0.4 A4
       eventStream?.close();
       eventStream = null;
       pendingAdds.clear();
@@ -2100,15 +2166,15 @@ const renderUserArea = (): void => {
     setMenuOpen(false);
     runLogout();
   });
-  // A3: the sharing item goes first — synced in by syncSharingMenuItem()
-  // below whenever currentDoc says an owned doc is open.
+  // A3/A4: the doc-context items (Sharing, Pin/Unpin) go first — synced in
+  // by syncDocMenuItems() whenever currentDoc changes.
   const menu = element('div', { class: 'burger-menu', role: 'menu' }, logoutItem);
   userArea.append(
     element('span', { class: 'user-name' }, profileIcon(), currentUser.username),
     burger,
     menu,
   );
-  syncSharingMenuItem();
+  syncDocMenuItems();
 };
 
 const loginView = (): HTMLElement => {
